@@ -8,7 +8,8 @@ enum { EARTH=0,STONE=1,BARK=2,LEAVES=3,WATER=4,SKY=5,GRASS=6,WOOD=7,MARK=8 };
 enum { VERTEX_LIMIT=2920000, INDEX_LIMIT=7500000 };
 static const float tau=6.28318530718f;
 typedef struct { unsigned char r,g,b; } Color;
-enum { PLANT_TREES, PLANT_FIRS, PLANT_SHRUBS, PLANT_KINDS, PLANT_VARIANTS=4, PLANT_LEVELS=4 };
+enum { PLANT_TREES, PLANT_FIRS, PLANT_SHRUBS, PLANT_GRASSES, PLANT_FERNS, PLANT_KINDS,
+       PLANT_VARIANTS=4, PLANT_LEVELS=4 };
 static void plant(Mesh *m,int kind,Vec position,float scale,int lod,uint32_t *seed);
 static Color rgb(int r,int g,int b) {return (Color){(unsigned char)r,(unsigned char)g,(unsigned char)b};}
 static float woods_at(float metre,float distance) {
@@ -208,14 +209,33 @@ static void side_shoot(Mesh *m,Vec a,Vec b,float leaf,float scale,int sign,
     if(lod==0)branch(m,base,tip,scale*.010f,scale*.003f,bark,BARK,3);
     twig(m,base,tip,leaf*spread(s,.82f,1.16f),greens,bark,2,2,s);
 }
+// Many individual leaves on overlapping off-axis shoots, not solid crown
+// shells. Keep the same lobe positions at each LOD; thin within the lobes.
+static void leaf_lobe(Mesh *m,Vec p,float radius,float height,float leaf,Color c,
+                      int lod,uint32_t seed) {
+    const unsigned leaves[]={100,64,25,12};
+    const float screen_coverage[]={1.f,1.29f,1.78f,2.22f};
+    const float phase=spread(&seed,0,tau);
+    for(unsigned i=0;i<leaves[lod];i++) {
+        uint32_t rng=seed+(i+1)*0x9e3779b9u;
+        const float a=phase+i*2.399963f,r=radius*sqrtf(spread(&rng,.05f,1.f));
+        const float x=cosf(a),z=sinf(a),dy=spread(&rng,-1,1);
+        Vec bud=vec(p.x+x*r,p.y+dy*height*(.72f+.28f*(1.f-r/radius)),p.z+z*r);
+        const float turn=a+spread(&rng,-1.8f,1.8f);
+        const Vec dir=vec(cosf(turn),spread(&rng,-.54f,.62f),sinf(turn));
+        const float length=leaf*spread(&rng,.69f,1.31f)*screen_coverage[lod];
+        const Color tint=tone(c,spread(&rng,.76f,1.18f)*(.94f+dy*.15f));
+        lamina(m,bud,dir,length,spread(&rng,.24f,.40f),tint,lod==0&&i%12==0?1:0,&rng);
+    }
+}
 static void tree(Mesh *m,Vec p,float scale,int lod,Vec lean,int landmark,uint32_t *s) {
     // Open-grown oak-like crowns and narrower upright broadleaf forms.
     float form=random01(s);
     int slim=!landmark && form<.22f, mature=landmark || form>.57f;
     float height=scale*spread(s,7.9f,12.7f)*(slim?1.15f:1.f),bow=spread(s,-.56f,.56f);
-    float bent=spread(s,-.63f,.63f),first=mature?spread(s,.31f,.42f):spread(s,.37f,.50f);
+    float bent=spread(s,-.63f,.63f),first=mature?spread(s,.26f,.36f):spread(s,.33f,.44f);
     const int shape=(int)(random32(s)%4);
-    const Color palette[]={ {81,114,40},{72,108,47},{94,124,43},{74,109,53} };
+    const Color palette[]={ {74,115,38},{63,105,45},{94,124,39},{69,110,53} };
     const Color foliage=palette[shape];
     const Color bark=tone(slim?rgb(123,112,92):rgb(88,73,56),spread(s,.82f,1.15f));
     Vec fork=plus(vec(p.x+bow*.6f,p.y+height*first,p.z+bent*.4f),lean,.32f);
@@ -226,64 +246,39 @@ static void tree(Mesh *m,Vec p,float scale,int lod,Vec lean,int landmark,uint32_
     bole(m,p,fork,leader,top,radius,bark,lod==0?8:5,&grooves);
     const float begin=spread(s,0,tau);
     const uint32_t crown_seed=random32(s);
-    const int arms=lod==0?9:lod==1?8:lod==2?6:4;
-    for(int arm=0;arm<arms;arm++) {
+    for(int i=0;i<9;i++) {
         // Preserve the trunk and the main branch attachments when a tile
         // switches levels. Thin the same crown instead of rolling a new tree.
-        const int i=arm*8/(arms-1);
         uint32_t branch_rng=crown_seed^(0x94D049BBu*(unsigned)(i+1));
         uint32_t *s=&branch_rng;
         const float q=(float)i/8.f;
         float az=begin+i*2.399963f+spread(s,-.31f,.31f),turn=spread(s,-.56f,.56f);
-        float width=scale*spread(s,2.0f,3.8f)*(1.f-.38f*q*q)*(slim?.73f:mature?1.20f:1.f);
+        float width=scale*spread(s,2.65f,4.5f)*(1.f-.44f*q*q)*(slim?.77f:mature?1.23f:1.f);
         Vec start=q<.8f?mix_vec(fork,leader,q/.8f):mix_vec(leader,top,(q-.8f)*2.5f*.7f);
         Vec elbow=vec(start.x+cosf(az)*width*.47f,start.y+height*spread(s,.037f,.141f),start.z+sinf(az)*width*.47f);
         Vec tips=vec(start.x+width*cosf(az+turn*.4f),start.y+height*spread(s,.12f,.22f),start.z+width*sinf(az+turn*.4f));
         const float stem=radius*(.43f-.28f*q)*spread(s,.75f,1.18f);
         branch(m,start,elbow,stem,stem*.61f,bark,BARK,lod==0?5:4);
         branch(m,elbow,tips,stem*.61f,.009f,bark,BARK,lod==0?5:3);
-        const int sprays=lod==0?8:lod==1?6:lod==2?5:3;
         const uint32_t spray_seed=random32(s);
-        for(int shoot=0;shoot<sprays;shoot++) {
-            const int j=shoot*7/(sprays-1);
+        for(int j=0;j<4;j++) {
             uint32_t shoot_rng=spray_seed^(0xA24BAED5u*(unsigned)(j+1));
             uint32_t *s=&shoot_rng;
-            float t=(j+.35f)/8.f;
-            Vec bud=mix_vec(elbow,tips,t);
-            float a=az+(j%2?1.f:-1.f)*spread(s,.39f,1.66f)+turn*.34f;
-            float run=scale*spread(s,.53f,1.19f)*(1.f-.27f*t);
-            Vec end=vec(bud.x+run*cosf(a),bud.y+run*spread(s,-.26f,.58f),bud.z+run*sinf(a));
-            const Color lit=tone(foliage,spread(s,.70f,1.16f)*(0.89f+.21f*q));
-            const float foliageSize=scale*spread(s,.27f,.43f)*(lod==0?1.f:lod==1?1.27f:lod==2?1.73f:2.05f)*(slim?.82f:1.f);
-            twig(m,bud,end,foliageSize,lit,bark,lod,lod<2?3:2,s);
-            // Mature crowns thicken into several layers of outward sprigs.
-            // Leave narrower silhouettes on young trees among the old ones.
-            if(lod<3 && (mature || (!slim && lod<2 && j%2==0))) {
-                const int side=j%2?1:-1;
-                uint32_t offshoot=*s^(uint32_t)(91751*(i+1)+14983*(j+1));
-                side_shoot(m,bud,end,foliageSize,scale,side,tone(lit,.92f),bark,lod,&offshoot);
-                if(mature && (lod==0 || j%2==0))
-                    side_shoot(m,bud,end,foliageSize,scale,-side,tone(lit,1.08f),bark,lod,&offshoot);
-            }
-        }
-        // A second, offset layer of shorter shoots fills the interior of
-        // the crown. These are still separate leaves, never a closed hull.
-        const int inner=lod>=2?1:2;
-        for(int j=0;j<inner;j++) {
-            const float t=.22f+.30f*j;
-            const Vec bud=mix_vec(start,elbow,t+.31f);
-            const float a=az+(j%2?-1.f:1.f)*spread(s,.78f,1.34f);
-            const float run=scale*spread(s,.61f,.96f);
-            const Vec end=vec(bud.x+cosf(a)*run,bud.y+(.12f+.067f*j)*height+spread(s,-.18f,.42f)*run,bud.z+sinf(a)*run);
-            if(lod<2)branch(m,bud,end,stem*.36f,.007f,bark,BARK,3);
-            twig(m,bud,end,scale*spread(s,.39f,.61f),tone(foliage,spread(s,.80f,1.07f)),bark,2,2,s);
+            const Vec bud=j==0?mix_vec(start,elbow,.82f):mix_vec(elbow,tips,j/3.f);
+            const float a=az+(j%2?1.f:-1.f)*spread(s,.60f,1.38f);
+            const float run=scale*spread(s,.61f,1.30f);
+            const Vec end=vec(bud.x+run*cosf(a),bud.y+run*spread(s,-.23f,.66f),bud.z+run*sinf(a));
+            if(lod<2)branch(m,bud,end,stem*.21f,.005f,bark,BARK,3);
+            leaf_lobe(m,end,scale*spread(s,.70f,1.21f)*(slim?.75f:1.f),
+                scale*spread(s,.37f,.80f),scale*spread(s,.25f,.37f),
+                tone(foliage,spread(s,.80f,1.16f)),lod,*s);
         }
     }
-    for(int i=0;i<(lod>=2?1:3);i++) {
+    for(int i=0;i<3;i++) {
         const float a=begin+i*2.399963f;
-        Vec bud=mix_vec(leader,top,.71f),end=vec(bud.x+cosf(a)*scale*.83f,top.y+scale*.18f,bud.z+sinf(a)*scale*.83f);
+        Vec bud=mix_vec(leader,top,.71f),end=vec(bud.x+cosf(a)*scale*.83f,top.y+scale*.32f,bud.z+sinf(a)*scale*.83f);
         if(lod<2)branch(m,bud,end,radius*.10f,.008f,bark,BARK,3);
-        twig(m,bud,end,.39f*scale,tone(foliage,1.12f),bark,2,2,s);
+        leaf_lobe(m,end,.89f*scale,.64f*scale,.32f*scale,tone(foliage,1.09f),lod,*s+(unsigned)i*7779);
     }
     if(lod==0)for(int i=0;i<4;i++) {
         float a=begin+i*1.57f,length=spread(s,.47f,1.13f)*scale;
@@ -305,6 +300,54 @@ static void tuft(Mesh *m,Vec p,float h,uint32_t *s) {
         Vec r=vec(foot.x+u*b*.4f,foot.y,foot.z+v*b*.4f);
         Vec tip=vec(foot.x+v*h*.42f,foot.y+spread(s,.41f,1.f)*h,foot.z-u*h*.42f);
         flat(m,l,r,tip,c,GRASS,0);
+    }
+}
+static void meadow_grass(Mesh *m,Vec p,float scale,int lod,uint32_t *seed) {
+    const int counts[]={11,8,6,4};
+    const float angle=spread(seed,0,tau);
+    const Color greens[]={ {63,115,31},{79,128,38},{95,139,49},{106,145,53} };
+    const Color green=greens[random32(seed)%4];
+    for(int i=0;i<counts[lod];i++){
+        const float a=angle+i*2.399963f+spread(seed,-.45f,.45f);
+        const float x=cosf(a),z=sinf(a),radius=scale*spread(seed,.04f,.42f);
+        const float h=scale*spread(seed,.14f,.47f)*(i%4==0?1.25f:1);
+        const float w=scale*spread(seed,.016f,.038f)*(1+.12f*lod);
+        const Vec base=vec(p.x+x*radius,p.y-.045f,p.z+z*radius);
+        const Vec side=vec(-z,0,x),n=vec(.38f*x,.92f,.38f*z);
+        const Vec mid=vec(base.x+x*h*.29f,base.y+h*.56f,base.z+z*h*.29f);
+        const Vec tip=vec(base.x+x*h*.68f,base.y+h,base.z+z*h*.68f);
+        const Color shade=tone(green,spread(seed,.81f,1.11f));
+        const unsigned l=push(m,vertex(plus(base,side,-w),n,tone(shade,.66f),GRASS,0));
+        const unsigned r=push(m,vertex(plus(base,side,w),n,tone(shade,.72f),GRASS,0));
+        const unsigned top=push(m,vertex(tip,n,tone(shade,1.13f),GRASS,0));
+        if(lod>=2){face(m,l,r,top);continue;}
+        const unsigned ml=push(m,vertex(plus(mid,side,-w*.57f),n,shade,GRASS,0));
+        const unsigned mr=push(m,vertex(plus(mid,side,w*.57f),n,shade,GRASS,0));
+        face(m,l,r,ml);face(m,r,mr,ml);face(m,ml,mr,top);
+    }
+}
+static void fern(Mesh *m,Vec p,float scale,int lod,uint32_t *seed) {
+    const float yaw=spread(seed,0,tau);
+    const Color greens[]={ {78,126,39},{65,111,42},{96,140,47},{55,107,51} };
+    const Color tint=greens[random32(seed)%4];
+    const int count=lod==0?7:lod==1?6:5;
+    const int pairs=lod==0?8:lod==1?6:4;
+    for(int i=0;i<count;i++){
+        const float a=yaw+i*2.399963f+spread(seed,-.29f,.29f),reach=scale*spread(seed,.41f,.74f);
+        const float h=scale*spread(seed,.29f,.54f);
+        const Vec out=vec(cosf(a),0,sinf(a)),side=vec(-out.z,0,out.x);
+        Vec previous=p;
+        for(int j=0;j<pairs;j++) {
+            const float t=.17f+.79f*j/(pairs-1);
+            Vec stem=plus(p,out,t*reach);stem.y+=h*(1.43f*t-.54f*t*t);
+            const float broad=scale*(.04f+.16f*sinf(t*3.14159f));
+            if(lod<2)branch(m,previous,stem,scale*.007f,scale*.004f,tint,GRASS,3);
+            for(int sign=-1;sign<=1;sign+=2){
+                const Vec d=plus(plus(out,side,sign*1.7f),vec(0,1,0),.20f);
+                lamina(m,stem,d,broad,.21f,tone(tint,spread(seed,.77f,1.13f)),0,seed);
+            }
+            previous=stem;
+        }
     }
 }
 static void undergrowth(Mesh *m,Vec p,float height,uint32_t *seed) {
@@ -391,7 +434,7 @@ static void greenery(Mesh *m,const Valley *v,float x,float z,uint32_t seed,int l
         Vec q=vec(px,valley_height(v,px,pz),pz);
         if(p.metre<23&&d<14&&d>4.5f)continue;
         float woods=woods_at(p.metre,d);
-        if(i<20 && d>3.8f-woods*1.21f && random01(&seed)<.75f) {
+        if(i<27 && d>3.65f-woods*1.30f && random01(&seed)<.78f) {
             int dry=1;
             for(unsigned c=0;c<v->creek_count;c+=2)
                 if(hypotf(px-v->creek[c].x,pz-v->creek[c].z)<5.f) {dry=0;break;}
@@ -401,20 +444,13 @@ static void greenery(Mesh *m,const Valley *v,float x,float z,uint32_t seed,int l
                 uint32_t instance=random32(&seed);
                 plant(m,PLANT_TREES,q,scale,lod,&instance);
             }
-        } else if(woods>.57f && i>=20 && i<72 && d>1.f && d<8.5f) {
+        } else if(woods>.44f && i>=27 && i<75 && d>1.05f && d<16.f) {
             float h=spread(&seed,.36f,1.58f)*(i%5==0?1.50f:1.f);
             uint32_t foliage=random32(&seed);
             if(lod<2)plant(m,PLANT_SHRUBS,q,h,lod,&foliage);else if(lod==2)tuft(m,q,h*.55f,&foliage);
         } else if(woods>.67f && d<1.22f && d>.28f && i%3==0) {
             const float size=spread(&seed,.06f,.20f);
             rock(m,q,size,size*.51f,&seed);
-        } else if(i>55 && d>p.width*.8f && d<30.f) {
-            tuft(m,q,spread(&seed,.18f,.68f),&seed);
-            if(i%7==0)for(int t=0;t<4;t++) {
-                float a=t*2.40f+spread(&seed,-.5f,.5f),reach=spread(&seed,.25f,.59f);
-                const Vec tip=vec(q.x+cosf(a)*reach,q.y+spread(&seed,.31f,.72f),q.z+sinf(a)*reach);
-                twig(m,q,tip,.24f,rgb(90,123,56),rgb(91,77,47),1,3,&seed);
-            }
         } else if(i%3==0 && d>p.width*.6f && d<27.f) {
             const float size=spread(&seed,.16f,1.25f);
             rock(m,q,size,size*.52f,&seed);
@@ -569,24 +605,39 @@ static void fir(Mesh *m,Vec root,float h,int lod,uint32_t *s) {
     const float yaw=spread(s,0,tau),thick=h*.027f;
     const Vec trunk=plus(root,vec(.09f,h*.93f,.12f),1);
     branch(m,plus(root,vec(0,1,0),-.3f),trunk,thick,thick*.08f,rgb(103,92,71),BARK,7-lod);
-    const int rows=lod<2?12:lod==2?9:6;
-    for(int i=0;i<rows;i++){
-        const float t=i/(float)rows, y=h*(.34f+t*.63f);
-        const Vec base=plus(root,vec(0,1,0),y);
-        const int fans=lod==3?3:lod==2?4:7;
-        for(int j=0;j<fans;j++){
-            const float angle=yaw+i*2.399963f+j*tau/fans+spread(s,-.22f,.22f);
+    const int rows=lod<2?12:lod==2?10:7;
+    const int fans=lod==3?4:lod==2?5:7;
+    const uint32_t seed=random32(s);
+    for(int row=0;row<rows;row++){
+        const int i=row*11/(rows-1);
+        const float t=i/12.f,y=h*(.28f+t*.70f);
+        for(int fan=0;fan<fans;fan++){
+            const int j=fan*6/(fans-1);
+            uint32_t rng=seed^(0x77f12e13u*(unsigned)(i+1))^(0xd89d8a7bu*(unsigned)(j+1));
+            Vec base=plus(root,vec(0,1,0),y+spread(&rng,-.32f,.35f));
+            const float angle=yaw+i*2.399963f+j*tau/7.f+spread(&rng,-.28f,.28f);
             const Vec direction=vec(cosf(angle),0,sinf(angle)),across=vec(-direction.z,0,direction.x);
-            const float reach=h*(1.f-t)*spread(s,.14f,.31f);
-            Vec tip=plus(plus(base,direction,reach),vec(0,1,0),spread(s,-.26f,.32f));
-            if(lod<3)branch(m,base,tip,thick*.22f*(1-t),.008f,rgb(105,91,63),BARK,3);
-            const int sprays=lod==0?6:lod==1?4:lod==2?4:3;
+            const float reach=h*(1.f-.90f*t)*spread(&rng,.22f,.37f);
+            Vec mid=plus(plus(base,direction,reach*.52f),vec(0,1,0),-reach*.16f);
+            Vec tip=plus(plus(base,direction,reach),vec(0,1,0),spread(&rng,-.10f,.23f)*reach);
+            if(lod<2)branch(m,base,mid,thick*.23f*(1-t),.008f,rgb(96,84,65),BARK,3);
+            const int sprays=lod<2?5:lod==2?4:3;
             for(int b=0;b<sprays;b++){
-                const Vec joint=mix_vec(base,tip,.16f+.83f*b/sprays);
+                const float u=.15f+.80f*b/sprays;
+                const Vec joint=u<.5f?mix_vec(base,mid,u*2):mix_vec(mid,tip,u*2-1);
                 for(int sign=-1;sign<=1;sign+=2){
-                    Vec d=plus(direction,across,sign*1.3f);d.y+=.18f*sign;
-                    lamina(m,joint,d,reach*(.44f-.22f*b/sprays),.155f,
-                        tone(rgb(65,96,54),spread(s,.80f,1.25f)),lod<2?1:0,s);
+                    const Vec d=unit(plus(plus(direction,across,sign*spread(&rng,.75f,1.45f)),
+                        vec(0,1,0),spread(&rng,-.18f,.42f)));
+                    const float length=reach*(.59f-.29f*u);
+                    const int needles=lod==0?5:lod==1?4:lod==2?2:1;
+                    for(int n=0;n<needles;n++){
+                        const float p=(n+.3f)/needles;
+                        Vec anchor=plus(joint,d,length*p);
+                        const Vec leaf=plus(plus(d,direction,n%2?.56f:-.52f),vec(0,1,0),spread(&rng,-.16f,.48f));
+                        const Color c=tone(rgb(55,100,50),spread(&rng,.75f,1.21f)*(.83f+.24f*p));
+                        lamina(m,anchor,leaf,length*(.58f-.33f*p)*(1+.23f*lod),
+                            .095f+.037f*lod,c,0,&rng);
+                    }
                 }
             }
         }
@@ -598,6 +649,8 @@ static int plants_loaded;
 static void build_plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) {
     if(kind==PLANT_FIRS)fir(m,root,10.f*scale,lod,seed);
     else if(kind==PLANT_SHRUBS)undergrowth(m,root,scale,seed);
+    else if(kind==PLANT_GRASSES)meadow_grass(m,root,scale,lod,seed);
+    else if(kind==PLANT_FERNS)fern(m,root,scale,lod,seed);
     else tree(m,root,scale,lod,vec(0,0,0),0,seed);
 }
 static void plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) {
@@ -609,7 +662,11 @@ static void plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) 
     memcpy(out,shape->vertices,shape->count*sizeof *out);
     // A whole plant only needs uniform scale and translation; all expensive
     // blade, twig and normal calculations were done by the asset baker.
-    for(unsigned i=0;i<shape->count;i++)out[i].pos=plus(root,out[i].pos,scale);
+    for(unsigned i=0;i<shape->count;i++){
+        out[i].pos.x=out[i].pos.x*scale+root.x;
+        out[i].pos.y=out[i].pos.y*scale+root.y;
+        out[i].pos.z=out[i].pos.z*scale+root.z;
+    }
     for(unsigned i=0;i<shape->index_count;i++)m->indices[first+i]=base+shape->indices[i];
     m->used+=shape->count;m->index_count+=shape->index_count;
 }
@@ -627,7 +684,7 @@ int mesh_load_plant_library(const char *path) {
     if(!f)return 0;
     unsigned char header[8];
     int ok=*(const uint8_t *)&endian==1 && sizeof(Vertex)==24 &&
-        fread(header,1,sizeof header,f)==sizeof header && !memcmp(header,"LWP1",4) &&
+        fread(header,1,sizeof header,f)==sizeof header && !memcmp(header,"LWP2",4) &&
         header[4]==PLANT_KINDS && header[5]==PLANT_VARIANTS && header[6]==PLANT_LEVELS && header[7]==24;
     for(int k=0;ok&&k<PLANT_KINDS;k++)for(int i=0;ok&&i<PLANT_VARIANTS;i++)for(int d=0;ok&&d<PLANT_LEVELS;d++){
         PlantShape *p=&plant_shapes[k][i][d];
@@ -643,7 +700,8 @@ int mesh_load_plant_library(const char *path) {
         for(unsigned j=0;j<count[0]&&ok;j++){
             const Vertex a=p->vertices[j];
             ok=isfinite(a.pos.x)&&isfinite(a.pos.y)&&isfinite(a.pos.z)&&isfinite(a.oct[0])&&isfinite(a.oct[1])
-                && fabsf(a.pos.x)<32.f&&fabsf(a.pos.y)<32.f&&fabsf(a.pos.z)<32.f&&a.color[3]<=LEAVES;
+                && fabsf(a.pos.x)<32.f&&fabsf(a.pos.y)<32.f&&fabsf(a.pos.z)<32.f
+                && (a.color[3]==BARK||a.color[3]==LEAVES||a.color[3]==GRASS);
         }
         for(unsigned j=0;j<count[1]&&ok;j++)ok=p->indices[j]<count[0];
         p->count=count[0];p->index_count=count[1];
@@ -657,7 +715,7 @@ int mesh_bake_plant_library(const char *path) {
     if(*(const uint8_t *)&endian!=1||sizeof(Vertex)!=24)return 0;
     FILE *f=fopen(path,"wb");
     if(!f)return 0;
-    const unsigned char header[]={'L','W','P','1',PLANT_KINDS,PLANT_VARIANTS,PLANT_LEVELS,24};
+    const unsigned char header[]={'L','W','P','2',PLANT_KINDS,PLANT_VARIANTS,PLANT_LEVELS,24};
     int ok=fwrite(header,1,sizeof header,f)==sizeof header;
     Mesh prototype={0};
     for(int k=0;ok&&k<PLANT_KINDS;k++)for(int i=0;ok&&i<PLANT_VARIANTS;i++)for(int d=0;ok&&d<PLANT_LEVELS;d++){
@@ -738,7 +796,8 @@ static Vertex extension_vertex(const Valley *v,float x,float z,float mark) {
     const float y=valley_height(v,x,z);
     const float dx=valley_height(v,x+.7f,z)-valley_height(v,x-.7f,z);
     const float dz=valley_height(v,x,z+.7f)-valley_height(v,x,z-.7f);
-    const float shade=(1.f-on_fire_slope(p.metre))*(1.f-clampf((d-42.f)/26.f,0,1));
+    const float meadow=clampf((p.metre-(TRAIL_END_METRE-110.f))/76.f,0,1);
+    const float shade=(1.f-on_fire_slope(p.metre))*(1.f-.77f*meadow)*(1.f-clampf((d-42.f)/26.f,0,1));
     const float trail=1.f-clampf((d-p.width*.30f)/1.63f,0,1);
     return vertex(vec(x,y,z),unit(vec(-dx,1.4f,-dz)),rgb(255,123,(int)lroundf(shade*255.f)),EARTH,trail);
 }
@@ -825,13 +884,85 @@ int mesh_extension_ground(Mesh *m,const Valley *v) {
     m->props.count=m->index_count-m->props.first;
     return !m->failed;
 }
+static int house_cover_excluded(Waypoint entry,Vec along,float x,float z) {
+    const float dx=x-entry.x,dz=z-entry.z;
+    return fabsf(dx*along.x+dz*along.z-6.2f)<3.62f &&
+        fabsf(-dx*along.z+dz*along.x-8.2f)<2.89f;
+}
+static int grass_in_creek(const Valley *v,const unsigned *crossings,unsigned n,float x,float z,float pad) {
+    for(unsigned j=0;j<n;j++){
+        const unsigned i=crossings[j];
+        const Waypoint a=v->creek[i-1],b=v->creek[i];
+        const float dx=b.x-a.x,dz=b.z-a.z,px=x-a.x,pz=z-a.z;
+        const float t=clampf((px*dx+pz*dz)/fmaxf(.001f,dx*dx+dz*dz),0,1);
+        const float r=a.width+(b.width-a.width)*t+pad;
+        const float qx=px-dx*t,qz=pz-dz*t;
+        if(qx*qx+qz*qz<r*r)return 1;
+    }
+    return 0;
+}
+static void ground_cover(Mesh *m,const Valley *v,float x,float z,int lod,uint32_t seed) {
+    // A cheap cache rules out most samples being near the path; recalculate
+    // exactly around the edge so bends and narrow worn treads stay open.
+    enum { GRID=8 };
+    float mark[GRID][GRID],distant[GRID][GRID];
+    for(int j=0;j<GRID;j++)for(int i=0;i<GRID;i++)
+        mark[j][i]=valley_project_world(v,x+4*i+2,z+4*j+2,&distant[j][i]).metre;
+    unsigned crossings[CREEK_LIMIT],n=0;
+    for(unsigned i=1;i<v->creek_count;i++){
+        const Waypoint a=v->creek[i-1],b=v->creek[i];
+        const float margin=fmaxf(a.width,b.width)+1.7f;
+        if(fminf(a.x,b.x)-margin<=x+32 && fmaxf(a.x,b.x)+margin>=x &&
+           fminf(a.z,b.z)-margin<=z+32 && fmaxf(a.z,b.z)+margin>=z)crossings[n++]=i;
+    }
+    const Waypoint entry=valley_at(v,0),heading=valley_at(v,8);
+    const Vec along=unit(vec(heading.x-entry.x,0,heading.z-entry.z));
+    const CampSite low=valley_camp(v,0),high=valley_camp(v,1);
+    const int samples[]={39,27,15,8};
+    const float sizes[]={1.f,1.23f,1.77f,2.22f};
+    const float step=32.f/samples[lod];
+    for(int j=0;j<samples[lod];j++)for(int i=0;i<samples[lod];i++){
+        float px=(i+spread(&seed,.08f,.92f))*step,pz=(j+spread(&seed,.08f,.92f))*step;
+        const int gx=(int)(px*.25f),gz=(int)(pz*.25f);
+        float distance=distant[gz][gx];
+        const float s=mark[gz][gx];
+        if(distance>TRAIL_RADIUS+35.f)continue;
+        px+=x;pz+=z;
+        const float spread_size=sizes[lod]*spread(&seed,.74f,1.21f);
+        if(distance<7.f){
+            const Waypoint path=valley_project_near(v,px,pz,s,150.f,&distance);
+            const float dirt=path.width*(path.metre<95.f?.47f:.37f);
+            if(distance<dirt+spread_size*.44f)continue;
+        }
+        if(s<33.f&&house_cover_excluded(entry,along,px,pz))continue;
+        if(n&&grass_in_creek(v,crossings,n,px,pz,spread_size*.44f))continue;
+        if(hypotf(px-low.water.x,pz-low.water.z)<1.52f+.43f*spread_size||
+           hypotf(px-high.water.x,pz-high.water.z)<1.52f+.43f*spread_size)continue;
+        const float y=valley_height(v,px,pz);
+        if(y>1550.f)continue;
+        // Patchwork rather than a lawn. Leave pockets of dirt and stone
+        // beneath a continuous outer layer of low blades.
+        const float patch=sinf(px*.29f+pz*.37f)*sinf(pz*.57f-px*.15f);
+        const float bog=clampf((s-TRAIL_END_METRE+130.f)/100.f,0,1);
+        if(random01(&seed)<.12f+.16f*patch-.06f*bog)continue;
+        const Vec p=vec(px,y,pz);
+        uint32_t placement=random32(&seed);
+        plant(m,PLANT_GRASSES,p,spread_size*(.83f+.16f*patch+.16f*bog),lod,&placement);
+        if(lod<3&&patch>-.45f&&random01(&seed)<(lod==0?.050f:lod==1?.048f:.034f)){
+            const float size=spread(&seed,.52f,1.05f)*(1.f-.42f*on_fire_slope(s));
+            plant(m,PLANT_FERNS,p,size,lod,&placement);
+        }
+    }
+}
 int mesh_plants(Mesh *m,const Valley *v,int tx,int tz,int lod) {
+    if(lod<0||lod>=PLANT_LEVELS)return 0;
     uint32_t seed=0xaf8cb389u+(uint32_t)tx*1031371u+(uint32_t)tz*1364493u;
     const float x=tx*32.f,z=tz*32.f;
     if(x>=v->near.x && x<v->near.x+(v->near.w-1)*v->near.step &&
         z>=v->near.z && z<v->near.z+(v->near.h-1)*v->near.step){
         const unsigned i=(unsigned)(x-v->near.x),j=(unsigned)(z-v->near.z);
         greenery(m,v,x,z,i*2340727u+j*271801u+6u,lod);
+        ground_cover(m,v,x,z,lod,seed^0x73912913u);
         m->props=(Span){.first=0,.count=m->index_count};
         bounds(m,&m->props,0);
         return !m->failed;
@@ -843,21 +974,21 @@ int mesh_plants(Mesh *m,const Valley *v,int tx,int tz,int lod) {
     const float heath=on_fire_slope(mark);
     const CampSite low=valley_camp(v,0),high=valley_camp(v,1);
     const int highland=mark>TRAIL_CAMP_METRE-350.f;
-    for(int i=0;i<(lod<2?101:lod==2?48:26);i++) {
+    if(into>TRAIL_RADIUS+100.f){m->props=(Span){0};return 1;}
+    for(int i=0;i<(lod<2?121:lod==2?55:32);i++) {
         Vec p=vec(x+spread(&seed,.1f,31.9f),0,z+spread(&seed,.1f,31.9f));
         float d;const Waypoint trail=valley_project_near(v,p.x,p.z,mark,125.f,&d);
         const int meadow=valley_camp_shape(high,p.x,p.z)<1.14f;
         const int clearing=meadow||valley_camp_shape(low,p.x,p.z)<1.35f;
         p.y=valley_height(v,p.x,p.z);
         uint32_t rng=random32(&seed);
-        if(into>TRAIL_RADIUS+100.f)continue;
         if(hypotf(p.x-high.water.x,p.z-high.water.z)<3.4f||hypotf(p.x-low.water.x,p.z-low.water.z)<3.4f)continue;
-        if(i<15&&!clearing&&d>2.4f&&random01(&rng)>heath*.96f && p.y<1530.f) {
+        if(i<22&&!clearing&&d>2.4f&&random01(&rng)>heath*.93f && p.y<1530.f) {
             if(highland||p.y>980.f)plant(m,PLANT_FIRS,p,spread(&rng,.64f,1.36f),lod,&rng);
             else plant(m,PLANT_TREES,p,spread(&rng,.62f,1.28f),lod,&rng);
-        } else if(lod<2&&i<57&&d>1.2f&&!clearing&&(d<23.f||heath>.5f)&&random01(&rng)>.31f) {
-            plant(m,PLANT_SHRUBS,p,spread(&rng,.28f,.77f),lod,&rng);
-        } else if(i>18&&d>1.25f&&(heath>.43f||meadow||i%3==0)) {
+        } else if(lod<2&&i<65&&d>1.2f&&!clearing&&(d<35.f||heath>.5f)&&random01(&rng)>.27f) {
+            plant(m,PLANT_SHRUBS,p,spread(&rng,.37f,.96f),lod,&rng);
+        } else if(i>22&&d>1.25f&&(heath>.43f||meadow||i%3==0)) {
             const float h=spread(&rng,.20f,heath>.5f?.91f:meadow?.55f:.65f);
             tuft(m,p,h,&rng);
             if(lod<2&&(meadow||heath>.45f)&&i%7==0){
@@ -878,6 +1009,7 @@ int mesh_plants(Mesh *m,const Valley *v,int tx,int tz,int lod) {
             low_canopy(m,p,along,inward,trail.y,&rng);
         }
     }
+    ground_cover(m,v,x,z,lod,seed^0x73912913u);
     m->props=(Span){.first=0,.count=m->index_count};
     bounds(m,&m->props,0);
     return !m->failed;

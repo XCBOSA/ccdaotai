@@ -34,7 +34,7 @@ static int bake_mesh(uint16_t *depth,const float matrix[16],const Mesh *mesh) {
     for(unsigned i=0;i+2<mesh->index_count;i+=3) {
         unsigned a=mesh->indices[i],b=mesh->indices[i+1],c=mesh->indices[i+2];
         const unsigned role=mesh->vertices[a].color[3];
-        if(role!=4 && role!=5 && role!=8)raster(depth,points[a],points[b],points[c]);
+        if(role!=4 && role!=5 && role!=6 && role!=8)raster(depth,points[a],points[b],points[c]);
     }
     free(points);
     return 1;

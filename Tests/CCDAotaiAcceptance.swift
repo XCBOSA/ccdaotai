@@ -2,7 +2,10 @@ import XCTest
 import UIKit
 
 final class CCDAotaiAcceptance: XCTestCase {
-    func testActualTrail() throws {
+    func testActualTrail() throws {try exerciseTrail(onlyVegetation:false)}
+    func testDenseForestAndCamp() throws {try exerciseTrail(onlyVegetation:true)}
+
+    private func exerciseTrail(onlyVegetation:Bool) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -66,6 +69,64 @@ final class CCDAotaiAcceptance: XCTestCase {
             shot("00-missing-first-drawable");XCTFail("No drawable submitted: " + terminal());return
         }
         shot("01-trailhead")
+        func openDebugMap() {
+            debug("Debug")
+            debug("地图瞬移")
+            XCTAssertTrue(app.buttons["确认瞬移"].firstMatch.waitForExistence(timeout:10))
+        }
+        func visit(_ place:String, settle:TimeInterval=6.5) {
+            openDebugMap()
+            debug(place)
+            XCTAssertTrue(containing("已选中落点").waitForExistence(timeout:6))
+            debug("确认瞬移")
+            Thread.sleep(forTimeInterval:settle)
+        }
+        func walkIntoForest() {
+            debug("Debug")
+            debug("20×")
+            debug("返回游戏")
+            debug("沿路前行")
+            let woods = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+                let status = containing("林下上坡 ·")
+                guard status.exists, let distance = status.label.split(separator:"·").last?
+                    .split(separator:"/").first?.trimmingCharacters(in:.whitespaces),
+                    let m = Int(distance) else { return false }
+                return m>=140 && m<=350
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[woods],timeout:48),.completed)
+            debug("暂停前行")
+            debug("Debug")
+            debug("1×")
+            debug("返回游戏")
+            Thread.sleep(forTimeInterval:8)
+            shot("15-dense-forest-path")
+            let glance=surface.coordinate(withNormalizedOffset:CGVector(dx:0.70,dy:0.52))
+            glance.press(forDuration:0.06,thenDragTo:glance.withOffset(CGVector(dx:9,dy:-43)),
+                         withVelocity:.fast,thenHoldForDuration:0.15)
+            Thread.sleep(forTimeInterval:2)
+            shot("16-canopy-from-below")
+            glance.press(forDuration:0.06,thenDragTo:glance.withOffset(CGVector(dx:-9,dy:43)),
+                         withVelocity:.fast,thenHoldForDuration:0.15)
+        }
+        func reachCamp() {
+            shot("13-2900-first-view")
+            debug("沿路前行")
+            XCTAssertTrue(containing("已到达 · 2900 营地").waitForExistence(timeout:30))
+            Thread.sleep(forTimeInterval:7)
+            shot("14-2900-arrival")
+        }
+        if onlyVegetation {
+            walkIntoForest()
+            visit("2900",settle:14)
+            reachCamp()
+            let log=terminal()
+            XCTAssertTrue(log.contains("complete progress="))
+            for tier in 0...3 {XCTAssertTrue(log.contains("vegetation LOD\(tier) ready"))}
+            XCTAssertFalse(log.contains("LONGWANG runtime:"))
+            XCTAssertFalse(log.contains("vegetation tile unavailable"))
+            return
+        }
+
         debug("Debug")
         debug("查看人物正面")
         debug("返回游戏")
@@ -95,11 +156,6 @@ final class CCDAotaiAcceptance: XCTestCase {
         shot("02-map-overview")
         debug("关闭地图")
 
-        func openDebugMap() {
-            debug("Debug")
-            debug("地图瞬移")
-            XCTAssertTrue(app.buttons["确认瞬移"].firstMatch.waitForExistence(timeout: 10))
-        }
         openDebugMap()
         let board=any("区域地图画布")
         func mapTouch(_ x:CGFloat,_ y:CGFloat) {
@@ -122,25 +178,15 @@ final class CCDAotaiAcceptance: XCTestCase {
         Thread.sleep(forTimeInterval: 4)
         shot("09-off-route")
 
-        func visit(_ place:String) {
-            openDebugMap()
-            debug(place)
-            XCTAssertTrue(containing("已选中落点").waitForExistence(timeout: 6))
-            debug("确认瞬移")
-            Thread.sleep(forTimeInterval: 6.5)
-        }
         visit("入口")
         shot("10-entry-house")
+        walkIntoForest()
         visit("火烧坡")
         shot("11-open-slope")
         visit("药棚")
         shot("12-yaopeng-logs")
         visit("2900")
-        shot("13-2900-first-view")
-        tap(app.buttons["沿路前行"].firstMatch)
-        XCTAssertTrue(containing("已到达 · 2900 营地").waitForExistence(timeout:25))
-        Thread.sleep(forTimeInterval: 4)
-        shot("14-2900-arrival")
+        reachCamp()
         let log=terminal()
         XCTAssertTrue(log.contains("input touch-move"))
         XCTAssertTrue(log.contains("input touch-look"))

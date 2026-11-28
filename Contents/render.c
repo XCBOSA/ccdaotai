@@ -12,7 +12,7 @@ typedef struct {float matrix[16],texel[4];} Shadows;
 typedef struct {Vec pos;uint8_t unused[4];float uv[2];} HikerVertex;
 enum { MATERIAL_SIDE=1024, HIKER_POSE_WIDTH=1024, HIKER_POSE_HEIGHT=2048,
        PLANT_POOL=140, PLANT_DRAW_CHUNK=72000 };
-typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;int x,z,lod,ready;} RenderTile;
+typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;int x,z,lod,ready,preview;} RenderTile;
 static SDL_Window *window;
 static SDL_GPUDevice *gpu;
 static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline,*hiker_pipeline;
@@ -26,7 +26,8 @@ static Span route_groups[TILE_LIMIT],camp_props[2];
 static RenderTile plants[PLANT_POOL];
 static Mesh vegetation_staging;
 static unsigned planted_lods;
-static float plant_wait_x=INFINITY,plant_wait_z=INFINITY;
+static float plant_wait_x=INFINITY,plant_wait_z=INFINITY,plant_wait_yaw;
+static Uint64 next_plant_work;
 static const Valley *live_world;
 static unsigned near_count,far_count,route_count,hiker_count,hiker_vertices,hiker_frames,depth_w,depth_h,stream_failures;
 static int initialized,surface_w,surface_h;
@@ -306,7 +307,11 @@ static int plant_detail(float d2,int current) {
     return current;
 }
 static void stream_plants(const Walker *w) {
-    if(!live_world||hypotf(w->foot.x-plant_wait_x,w->foot.z-plant_wait_z)<3.f)return;
+    if(!live_world||(hypotf(w->foot.x-plant_wait_x,w->foot.z-plant_wait_z)<3.f&&
+       fabsf(remainderf(w->yaw-plant_wait_yaw,6.2831853f))<.17f))return;
+    const Uint64 begin=SDL_GetTicksNS();
+    if(begin<next_plant_work)return;
+    const float front_x=sinf(w->yaw),front_z=-cosf(w->yaw);
     const int at_x=(int)floorf(w->foot.x/32),at_z=(int)floorf(w->foot.z/32);
     int resident[15][15];
     for(unsigned i=0;i<15;i++)for(unsigned j=0;j<15;j++)resident[i][j]=-1;
@@ -319,17 +324,24 @@ static void stream_plants(const Walker *w) {
         else resident[z][x]=(int)i;
     }
     unsigned slot=0;while(slot<PLANT_POOL&&plants[slot].ready)slot++;
-    float score=1.e20f;int tx=0,tz=0,new_lod=-1,update=-1;
+    float score=1.e20f;int tx=0,tz=0,new_lod=-1,update=-1,preview=0;
     for(int z=0;z<15;z++)for(int x=0;x<15;x++){
         const int a=at_x+x-7,b=at_z+z-7,index=resident[z][x];
-        const float distance=tile_distance(a,b,w->foot.x,w->foot.z);
+        const float dx=a*32.f+16-w->foot.x,dz=b*32.f+16-w->foot.z;
+        const float distance=dx*dx+dz*dz,forward=dx*front_x+dz*front_z;
         if(distance>208.f*208.f)continue;
-        const int want=plant_detail(distance,index<0?-1:plants[index].lod);
-        if(index>=0&&want==plants[index].lod)continue;
-        const float s=distance+(index>=0?140.f:0.f);
-        if(s<score){score=s;tx=a;tz=b;new_lod=want;update=index;}
+        // Keep close vegetation around the walker; don't build new distant
+        // geometry behind the camera when the visible scene is still warming.
+        if(distance>68.f*68.f&&forward<-34.f)continue;
+        const int want=plant_detail(distance,index<0||plants[index].preview?-1:plants[index].lod);
+        if(index>=0&&want==plants[index].lod){plants[index].preview=0;continue;}
+        const float s=distance+(forward<0?1600.f:0.f)+(index>=0?1550.f:0.f);
+        if(s<score){
+            score=s;tx=a;tz=b;update=index;
+            preview=index<0&&want<2;new_lod=preview?2:want;
+        }
     }
-    if(new_lod<0){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;return;}
+    if(new_lod<0){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;plant_wait_yaw=w->yaw;return;}
     if(update>=0)slot=(unsigned)update;
     else if(slot==PLANT_POOL) {
         float longest=score+1040.f;
@@ -339,9 +351,10 @@ static void stream_plants(const Walker *w) {
             if(d>longest){longest=d;slot=j;}
         }
     }
-    if(slot==PLANT_POOL){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;return;}
+    if(slot==PLANT_POOL){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;plant_wait_yaw=w->yaw;return;}
     RenderTile fresh={0};
     if(start_tile(&fresh,tx,tz,new_lod)) {
+        fresh.preview=preview;
         release_tile(&plants[slot]);plants[slot]=fresh;
         if(!(planted_lods&(1u<<new_lod))){
             planted_lods|=1u<<new_lod;
@@ -350,6 +363,10 @@ static void stream_plants(const Walker *w) {
     } else if(stream_failures++==0) {
         fprintf(stderr,"LONGWANG vegetation tile unavailable: %s\n",SDL_GetError());fflush(stderr);
     }
+    const Uint64 elapsed=SDL_GetTicksNS()-begin;
+    // Leave actual render/input ticks between expensive loads rather than
+    // making every upcoming CCDUI callback assemble a full-quality tile.
+    next_plant_work=SDL_GetTicksNS()+(elapsed>36000000u?38000000u:0u);
 }
 int video_open(int width,int height,const Valley *world) {
     if(window)return 1;
@@ -406,7 +423,7 @@ void video_close(void) {
     materials=sun_map=NULL;material_sampler=shadow_sampler=NULL;
     route_buffer=route_index=hiker_buffer=hiker_indices=NULL;live_world=NULL;
     hiker_albedo=hiker_poses=NULL;hiker_pipeline=NULL;
-    planted_lods=0;plant_wait_x=plant_wait_z=INFINITY;
+    planted_lods=0;plant_wait_x=plant_wait_z=INFINITY;plant_wait_yaw=0;next_plant_work=0;
     route_count=far_count=hiker_count=hiker_vertices=hiker_frames=stream_failures=0;
     surface_w=surface_h=0;
 }

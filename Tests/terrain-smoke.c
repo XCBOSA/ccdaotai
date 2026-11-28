@@ -109,12 +109,18 @@ int main(void) {
         assert(mesh_plants(&plants,&valley,0,-7,lod));
         assert(plants.used && plants.used<last && plants.index_count%3==0);
         last=plants.used;
+        unsigned grass=0,leaves=0;
+        for(unsigned i=0;i<plants.used;i++){
+            grass+=plants.vertices[i].color[3]==6;
+            leaves+=plants.vertices[i].color[3]==3;
+        }
+        if(!lod)assert(grass>35000 && leaves>90000);
         for(unsigned i=0;i<plants.props.count;i+=72000){
             Span chunk={.first=plants.props.first+i,.count=plants.props.count-i};
             if(chunk.count>72000)chunk.count=72000;
             check_batch(&plants,chunk);
         }
-        printf("vegetation detail %d: %u vertices\n",lod,plants.used);
+        printf("vegetation detail %d: %u vertices (%u grass, %u leaf)\n",lod,plants.used,grass,leaves);
         mesh_free(&plants);
     }
     valley_free(&valley);

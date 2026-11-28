@@ -16,7 +16,8 @@ Import the Git URL into a version of C Code Develop that supports custom SDL3 Me
 
 - `Contents/` is the complete runtime package. No code generator or dependency download runs in CCD.
 - The original woods keep their 1-m ground mesh and baked shade. A stitched 2-m mesh follows the trail farther uphill; outside it, the rendered terrain and walking surface come from the same 32-m DEM.
-- Vegetation streams in 32-m tiles at four levels of detail, from individually shaped near leaves to lighter distant crowns. The first tier changes around 57 m from a tile's center, followed by transitions around 103 m and 155 m, with separate enter/leave distances to reduce visible switching. Each tile places pre-baked plant shapes rather than rebuilding their branches and leaves during play.
+- Vegetation streams in 32-m tiles at four levels of detail. Dense broadleaf crowns use overlapping leaf clusters; conifers have staggered sprays. Bent grass blades, fern fronds, and shrubs fill the forest floor without obscuring the tread or streams. The first tier changes around 57 m from a tile's center, followed by transitions around 103 m and 155 m, with separate enter/leave distances to reduce visible switching. Each tile places pre-baked plant shapes rather than rebuilding their branches and leaves during play.
+- On cold loads, visible terrain gets a light vegetation mesh first. The game replaces it with the intended detail level in later frames and avoids streaming distant scenery behind the camera.
 - The old white entrance house, the pair of fallen logs at Yaopeng and Camp 2900's sloping clearing and conifer edge are scenic reconstructions. Camp terrain and spring siting are approximate; see the source notes below.
 - The hiker uses the original glTF material maps and rig motion: the SDL3 shader blends two sampled bone poses, and the stride advances with distance traveled.
 - Terrain and path are derived from the original hiking web game; the creek width, vegetation, and local terrain details are artistic reconstruction. This game is not a navigation aid.
@@ -53,4 +54,4 @@ re-uploading off-screen forest tiles while walking.
 
 ## 运行验收 / Runtime check
 
-在 iPad Pro 13-inch (M5) 模拟器的 CCD 中，用实际触摸操作检查了人物正面、行走、只读地图、区外落点拒绝、离主线约 712 米的瞬移，以及步行到 2900 营地。最后一段 CCD 运行样本（含落地后的区块加载）在 1814 × 1147 drawable 上平均提交 29.79 FPS；帧间隔 P50 20 ms、P95 158 ms。瞬移到新区域仍会短时掉帧。这不是全程帧率或真机屏幕刷新率。
+验收脚本在 iPad Pro 13-inch (M5) 模拟器的 CCD 中执行实际触摸操作，检查人物、地图、林下徒步和 2900 营地，并保留运行截图。终端里的帧率是 SDL drawable 提交速率，不等于真机屏幕刷新率；冷区块与稳定段应分开观察。
