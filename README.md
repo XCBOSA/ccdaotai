@@ -43,7 +43,8 @@ Geometry uploads can still be chunked. Meshes drawn only in an occasional shadow
 pass may be evicted between those passes; baking the fixed sunlight avoids
 re-uploading off-screen forest tiles while walking.
 
-精选预览由 CCD 的精选媒体库托管，不是项目运行依赖。
+精选预览由 CCD 的精选媒体库托管，不是项目运行依赖。不要把宣传截图放回仓库：
+公开主仓和备用镜像都必须允许未登录用户完整克隆，不能靠访问 Git LFS 才能检出工作树。
 
 ## 试玩验收 / Playthrough
 
