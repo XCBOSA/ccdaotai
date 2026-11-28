@@ -29,6 +29,12 @@ final class CCDAotaiAcceptance: XCTestCase {
         try exerciseTrail(onlyVegetation:false,stations:["金字塔","金字塔垭口","塔1","塔2","塔3"],
                           stationSettle:17,checkWalkingAltitude:true)
     }
+    func testTowerPhotoTraverses() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["塔2","远望塔3","塔3"],stationSettle:18,warmWalking:true)
+    }
+    func testTowerWarmWalk() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["塔3"],stationSettle:23,warmWalking:true)
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[
@@ -50,7 +56,8 @@ final class CCDAotaiAcceptance: XCTestCase {
 
     private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
                                autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9,
-                               walkArchivedLedges:Bool=false,checkWalkingAltitude:Bool=false) throws {
+                               walkArchivedLedges:Bool=false,checkWalkingAltitude:Bool=false,
+                               warmWalking:Bool=false) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -223,6 +230,25 @@ final class CCDAotaiAcceptance: XCTestCase {
                     debug("暂停前行")
                     shot("walked-"+name)
                 }
+            }
+            if warmWalking {
+                let routeStatus=containing(" / 51.46 km")
+                XCTAssertTrue(routeStatus.exists)
+                let before=routeStatus.label
+                shot("warm-ridge-before-walk")
+                debug("沿路前行")
+                let glance=surface.coordinate(withNormalizedOffset:CGVector(dx:0.74,dy:0.51))
+                // Touch gestures during ordinary 1× walking. There is no
+                // teleport, resize, debug panel or wait for cold assets here.
+                for n in 0..<8 {
+                    let offset=CGVector(dx:n%2==0 ? -96:96,dy:0)
+                    glance.press(forDuration:0.06,thenDragTo:glance.withOffset(offset),
+                        withVelocity:.slow,thenHoldForDuration:0.18)
+                    Thread.sleep(forTimeInterval:1.6)
+                }
+                debug("暂停前行")
+                XCTAssertNotEqual(routeStatus.label,before,"Warm test never moved along the ridge")
+                shot("warm-ridge-after-walk")
             }
             let log=terminal()
             XCTAssertEqual(log.components(separatedBy:"map teleport").count-1,stations.count)

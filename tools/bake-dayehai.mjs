@@ -162,12 +162,13 @@ try {
     // Viewpoints from the source game's archived photo comparison. These
     // are separate from the OSM position/name of each parent landmark.
     const photoViews=[
-        ['liang1-ledge','梁1 岩壁',-6186.910,-2458.810,'desktop-liang1-ledge-final'],
-        ['liang2-crest','梁2 刃脊',-4917.200,-3074.610,'desktop-liang2-near'],
-    ].map(([id,name,e,n,frame])=>{
+        ['liang1-ledge','梁1 岩壁',-6186.910,-2458.810,'feiji-2026-09-27/desktop-liang1-ledge-final',.75],
+        ['liang2-crest','梁2 刃脊',-4917.200,-3074.610,'feiji-2026-09-27/desktop-liang2-near',.75],
+        ['tower3-overlook','远望塔3',2676.490,-3918.250,'pyramid-2026-09-27/final-tower3-from-tower2',44],
+    ].map(([id,name,e,n,source,maxOffset])=>{
         const x=e-origin[0],z=n-origin[2],q=projected({x,z},path);
-        if(q.d>.75)throw Error('Archived view is no longer on the trail: '+id);
-        return {id,name,x,z,mark:q.s,routeOffset:q.d,source:'feiji-2026-09-27/'+frame};
+        if(q.d>maxOffset)throw Error('Archived view moved away from the source trail: '+id);
+        return {id,name,x,z,mark:q.s,routeOffset:q.d,source};
     });
     // Fill the footprint around both surveyed lakes and named nearby sites.
     // Regional terrain uses the same shoreline sculpting as the browser.

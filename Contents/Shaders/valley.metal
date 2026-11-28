@@ -324,13 +324,14 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     } else if(isRidgeStone) {
         // Baked RGB contains the archive's fracture depth/AO. Preserve
         // the dark inner faces instead of painting the whole slab beige.
-        const float3 pore=mix(stoneScan,lichenScan,
-            smoothstep(.43,.75,hills(p*.73+o.world.y*.27))*(.21+.42*saturate(n.y)));
-        const float wear=.76+.24*hills(p*.36+o.world.y*.73);
+        const float crust=smoothstep(.34,.65,hills(p*.73+o.world.y*.27))
+            *(.25+.56*saturate(n.y));
+        const float3 pore=mix(.35+1.28*stoneScan,.48+1.41*lichenScan,crust);
+        const float wear=.87+.19*hills(p*.36+o.world.y*.73);
         const float strata=.94+.12*hills(float2((o.world.y+p.x*.21-p.y*.09)*2.7,p.y*.34));
-        const float3 mineral=mix(color*.87,pore*color*1.91,1.0-smoothstep(70,260,dist));
+        const float3 mineral=mix(color*.98,pore*color,1.0-smoothstep(75,250,dist));
         color=mineral*wear*strata;
-        ambient*=.94;
+        ambient=mix(ambient,.89,.31);
     } else if(role>13.5) {
         color*=.94+.11*noise2(float2(p.x*5.5+p.y*3.4,o.world.y*4.5));
     } else {

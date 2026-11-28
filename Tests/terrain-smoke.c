@@ -61,6 +61,9 @@ int main(void) {
                  valley_scree(&valley,19616.01f,-10944.f))<.01f);
     assert(valley_scree(&valley,NAN,0)==0 && valley_scree(&valley,0,0)==0);
     assert(valley_scree(&valley,valley.far.x-32.f,valley.far.z)==0);
+    assert(walker_teleport(&person,&valley,22322.24f,-11599.40f));
+    assert(walker_teleport(&person,&valley,22588.49f,-11502.25f));
+    assert(walker_teleport(&person,&valley,23111.92f,-11085.98f));
     check_archived_ledge(&valley,"liang1-ledge",25389.30f);
     check_archived_ledge(&valley,"liang2-crest",26957.98f);
     assert(mesh_load_plant_library("Assets/plants.lwp"));
@@ -177,7 +180,24 @@ int main(void) {
     assert(water_parts>=6&&catchments==5&&total_faces>700000);
     mesh_free(&site);
     unsigned last=UINT32_MAX;
+    unsigned last_scree=UINT32_MAX;
+    const int scree_tx=700,scree_tz=-359;
     for(int lod=0;lod<4;lod++){
+        Mesh rockfall={0};
+        assert(mesh_plants(&rockfall,&valley,scree_tx,scree_tz,lod));
+        unsigned scree=0;
+        for(unsigned i=0;i<rockfall.used;i++){
+            const Vertex *v=&rockfall.vertices[i];
+            if(v->color[3]!=15)continue;
+            ++scree;
+            float tread_distance;
+            valley_project_near(&valley,v->pos.x,v->pos.z,36180.f,260.f,&tread_distance);
+            assert(tread_distance>.52f);
+        }
+        assert(scree>0&&scree<last_scree);
+        last_scree=scree;
+        printf("Tower scree detail %d: %u vertices\n",lod,scree);
+        mesh_free(&rockfall);
         Mesh plants={0};
         assert(mesh_plants(&plants,&valley,0,-7,lod));
         assert(plants.used && plants.used<last && plants.index_count%3==0);

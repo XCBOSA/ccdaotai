@@ -1061,6 +1061,51 @@ static void ground_cover(Mesh *m,const Valley *v,float x,float z,int lod,uint32_
         }
     }
 }
+// World-fixed, plate-shaped scree between the metre-scale authored ribs.
+// These shallow visual fragments stay out of the tread and off solid ledges.
+static float scree_blend(float low,float high,float value) {
+    const float t=clampf((value-low)/(high-low),0,1);
+    return t*t*(3.f-2.f*t);
+}
+static void pyramid_scree(Mesh *m,const Valley *v,int tx,int tz,int lod,float mark,float band) {
+    const int sides=lod<2?6:4;
+    const float density=band*(lod==0?1.f:lod==1?.78f:lod==2?.44f:.24f);
+    for(int j=0;j<16;j++)for(int i=0;i<16;i++){
+        uint32_t rng=0xa5dc931bu+(uint32_t)(tx*16+i)*374761393u+(uint32_t)(tz*16+j)*668265263u;
+        const float gate=random01(&rng);
+        if(gate>=density)continue;
+        Vec p=vec(tx*32.f+2.f*i+spread(&rng,.15f,1.85f),0,tz*32.f+2.f*j+spread(&rng,.15f,1.85f));
+        const float cover=valley_scree(v,p.x,p.z);
+        if(gate>=density*scree_blend(.23f,.83f,cover))continue;
+        const float size=spread(&rng,.27f,1.13f),height=spread(&rng,.12f,.31f)*size;
+        float d;
+        const Waypoint tread=valley_project_near(v,p.x,p.z,mark,155.f,&d);
+        if(d<tread.width*.50f+size+.45f)continue;
+        p.y=valley_height(v,p.x,p.z);
+        if(valley_surface(v,p.x,p.z)>p.y+.16f)continue;
+        const float dx=(valley_height(v,p.x+.75f,p.z)-valley_height(v,p.x-.75f,p.z))/1.5f;
+        const float dz=(valley_height(v,p.x,p.z+.75f)-valley_height(v,p.x,p.z-.75f))/1.5f;
+        // Local bedding follows the slope with a minority of cross-set slabs.
+        const float lean=spread(&rng,-.19f,.19f),angle=atan2f(dx,-dz)+spread(&rng,-.95f,.95f);
+        const float ax=cosf(angle),az=sinf(angle),short_side=spread(&rng,.46f,.82f);
+        Vec under[6],edge[6];
+        for(int n=0;n<sides;n++){
+            const float a=n*tau/sides+spread(&rng,-.12f,.12f),r=size*spread(&rng,.73f,1.f);
+            const float u=cosf(a)*r,w=sinf(a)*r*short_side;
+            const float x=u*ax-w*az,z=u*az+w*ax,tilt=(dx*x+dz*z)*.81f+lean*w;
+            under[n]=vec(p.x+x,fminf(p.y+tilt-.12f,valley_height(v,p.x+x,p.z+z)-.045f),p.z+z);
+            edge[n]=vec(p.x+x*.83f,p.y+.83f*tilt+height*spread(&rng,.52f,.95f),p.z+z*.83f);
+        }
+        const Vec crown=vec(p.x+.08f*size*ax,p.y+height,p.z+.08f*size*az);
+        const Color c=tone(rgb(177,178,167),spread(&rng,.78f,1.09f));
+        for(int n=0;n<sides;n++){
+            const int next=(n+1)%sides;
+            flat(m,under[n],edge[n],under[next],c,RIDGE_STONE,0);
+            flat(m,edge[n],edge[next],under[next],c,RIDGE_STONE,0);
+            flat(m,edge[n],crown,edge[next],c,RIDGE_STONE,0);
+        }
+    }
+}
 static void alpine_plants(Mesh *m,const Valley *v,int tx,int tz,int lod,const UpperTile *tile,
     float mark,uint32_t seed) {
     const float x=tx*32.f,z=tz*32.f,cy=valley_height(v,x+16,z+16);
@@ -1089,7 +1134,9 @@ static void alpine_plants(Mesh *m,const Valley *v,int tx,int tz,int lod,const Up
     const int treeCount=(int)((lod<2?31:lod==2?25:16)*firs);
     const int shrubCount=(int)((lod==0?38:lod==1?28:lod==2?19:9)*under);
     const int grassCount=(int)((lod==0?320:lod==1?212:lod==2?95:38)*blades);
-    const int coarseStones=(int)((lod==0?153:lod==1?108:lod==2?65:33)*talus);
+    const float pyramid=scree_blend(31850.f,32400.f,mark)*(1.f-scree_blend(37850.f,38650.f,mark));
+    const float rubbleBelt=pyramid*scree_blend(.21f,.48f,valley_scree(v,x+16,z+16));
+    const int coarseStones=(int)((lod==0?153:lod==1?108:lod==2?65:33)*talus*(1.f-.83f*rubbleBelt));
     // In the photographed central stone sea, smaller fragments fill gaps
     // between the larger blocks instead of leaving empty slopes.
     const float denseSea=talus*(1.f-clampf((fabsf(mark-39802.53f)-180.f)/625.f,0,1));
@@ -1149,6 +1196,7 @@ static void alpine_plants(Mesh *m,const Valley *v,int tx,int tz,int lod,const Up
             }
         }
     }
+    if(rubbleBelt>.025f)pyramid_scree(m,v,tx,tz,lod,mark,rubbleBelt);
 }
 int mesh_plants(Mesh *m,const Valley *v,int tx,int tz,int lod) {
     if(lod<0||lod>=PLANT_LEVELS)return 0;

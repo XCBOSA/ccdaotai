@@ -293,8 +293,9 @@ static const ScenicApproach scenic_approaches[]={
     {"pyramid",-7.f,5.f,12.f,-1.f,1.3f},
     {"pyramid-pass",-8.f,10.f,43.f,-107.f,5.0f},
     {"tower1",-124.42f,170.55f,4.f,-10.f,11.f},
-    {"tower2",-24.f,21.f,16.f,-18.f,7.f},
+    {"tower2",-266.25f,-97.15f,16.f,-18.f,7.f},
     {"tower3",-590.20f,-468.61f,49.f,-19.f,7.f},
+    {"tower3-overlook",0.f,0.f,0.f,0.f,0.f},
     {"sanguandian",-19.46f,-5.22f,0.f,0.f,.62f},
     {"eryehai",-33.46f,36.51f,-12.75f,-40.76f,4.0f},
     {"shuiwozi-spring",2.07f,3.54f,.02f,-.01f,.35f},
@@ -303,6 +304,13 @@ static const ScenicApproach scenic_approaches[]={
     {"xiyuan-spring",2.92f,2.89f,.02f,-.01f,.37f},
     {"laobian",2.90f,5.02f,0.f,0.f,1.25f},
     {"dashihe",2.05f,3.55f,0.f,0.f,.26f},
+};
+// Archived Web orbit azimuths: camera-to-target direction reverses the
+// eye's orbit vector. CCD conventions give yaw = azimuth - 90 degrees.
+static const struct {const char *id;float azimuth,down;} scenic_bearings[]={
+    {"tower2",57.f,4.f},
+    {"tower3",218.f,4.f},
+    {"tower3-overlook",218.f,2.f},
 };
 static void select_landmark(AutoTree root,unsigned index) {
     if(index>=valley_landmark_count)return;
@@ -333,6 +341,16 @@ static void select_landmark(AutoTree root,unsigned index) {
             // The lake floor is not the visible water surface.
             landmark_aim=!strcmp(p->id,"eryehai")?1803.0f:
                 valley_height(&valley,landmark_x,landmark_z)+custom->height;
+            for(unsigned n=0;n<sizeof scenic_bearings/sizeof *scenic_bearings;n++){
+                if(strcmp(p->id,scenic_bearings[n].id))continue;
+                const float deg=.01745329252f,ray=100.f;
+                const float yaw=(scenic_bearings[n].azimuth-90.f)*deg;
+                landmark_x=map_selected_x+sinf(yaw)*ray;
+                landmark_z=map_selected_z-cosf(yaw)*ray;
+                landmark_aim=valley_height(&valley,map_selected_x,map_selected_z)+1.65f
+                    -tanf(scenic_bearings[n].down*deg)*ray;
+                break;
+            }
         }
         ccd_ui_id(root,"aotai-map-tip").text="已选景点附近落点 · 点击瞬移确认";
     }

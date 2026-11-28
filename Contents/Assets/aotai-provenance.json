@@ -443,6 +443,15 @@
       "mark": 26957.981848885604,
       "routeOffset": 0.04494162562373139,
       "source": "feiji-2026-09-27/desktop-liang2-near"
+    },
+    {
+      "id": "tower3-overlook",
+      "name": "远望塔3",
+      "x": 22588.489999999998,
+      "z": -11502.25,
+      "mark": 36170.649226241585,
+      "routeOffset": 41.848515269206125,
+      "source": "pyramid-2026-09-27/final-tower3-from-tower2"
     }
   ],
   "modeledSites": {
