@@ -9,31 +9,34 @@
 
 typedef struct {float matrix[16],eye[4],right[4],up[4],forward[4],actor[4],pose[4];} Camera;
 typedef struct {float matrix[16],texel[4];} Shadows;
-enum { MATERIAL_SIDE=1024, PLANT_POOL=28 };
-typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;const TrailTile *tile;} RenderTile;
+typedef struct {Vec pos;uint8_t unused[4];float uv[2];} HikerVertex;
+enum { MATERIAL_SIDE=1024, HIKER_POSE_WIDTH=1024, HIKER_POSE_HEIGHT=2048,
+       PLANT_POOL=140, PLANT_DRAW_CHUNK=72000 };
+typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;int x,z,lod,ready;} RenderTile;
 static SDL_Window *window;
 static SDL_GPUDevice *gpu;
-static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline;
+static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline,*hiker_pipeline;
 static SDL_GPUBuffer *buffer,*index_buffer;
-static SDL_GPUBuffer *route_buffer,*route_index,*hiker_buffer;
-static SDL_GPUTexture *depth,*materials,*sun_map;
+static SDL_GPUBuffer *route_buffer,*route_index,*hiker_buffer,*hiker_indices;
+static SDL_GPUTexture *depth,*materials,*sun_map,*hiker_albedo,*hiker_poses;
 static SDL_GPUSampler *material_sampler,*shadow_sampler;
 static Shadows light_data;
-static Span sky,far,props,water,near[TILE_LIMIT];
-static Span route_groups[TILE_LIMIT],camp_props;
+static Span sky,props,water,near[TILE_LIMIT],far_tiles[TILE_LIMIT];
+static Span route_groups[TILE_LIMIT],camp_props[2];
 static RenderTile plants[PLANT_POOL];
 static Mesh vegetation_staging;
+static unsigned planted_lods;
+static float plant_wait_x=INFINITY,plant_wait_z=INFINITY;
 static const Valley *live_world;
-static unsigned near_count,route_count,hiker_count,depth_w,depth_h,stream_failures;
+static unsigned near_count,far_count,route_count,hiker_count,hiker_vertices,hiker_frames,depth_w,depth_h,stream_failures;
 static int initialized,surface_w,surface_h;
 static char diagnostic[360];
 
-static SDL_GPUShader *shader(const char *code,size_t n,const char *entry,SDL_GPUShaderStage stage) {
+static SDL_GPUShader *shader(const char *code,size_t n,const char *entry,SDL_GPUShaderStage stage,unsigned uniforms,unsigned samplers) {
     SDL_GPUShaderCreateInfo info={0};
     info.code=(const Uint8 *)code;info.code_size=n;info.entrypoint=entry;
     info.format=SDL_GPU_SHADERFORMAT_MSL;info.stage=stage;
-    info.num_uniform_buffers=stage==SDL_GPU_SHADERSTAGE_FRAGMENT?2u:1u;
-    info.num_samplers=stage==SDL_GPU_SHADERSTAGE_FRAGMENT?2u:0u;
+    info.num_uniform_buffers=uniforms;info.num_samplers=samplers;
     return SDL_CreateGPUShader(gpu,&info);
 }
 static int setup(void) {
@@ -45,10 +48,9 @@ static int setup(void) {
     size_t size=fread(code,1,limit+1,f);
     if(ferror(f) || size==0 || size>limit){free(code);fclose(f);return SDL_SetError("光影文件无法读取");}
     fclose(f);code[size]=0;
-    SDL_GPUShader *v=shader(code,size,"relayVertex",SDL_GPU_SHADERSTAGE_VERTEX);
-    SDL_GPUShader *p=v?shader(code,size,"relayFragment",SDL_GPU_SHADERSTAGE_FRAGMENT):NULL;
-    free(code);
-    if(!p){if(v)SDL_ReleaseGPUShader(gpu,v);return 0;}
+    SDL_GPUShader *v=shader(code,size,"relayVertex",SDL_GPU_SHADERSTAGE_VERTEX,1,0);
+    SDL_GPUShader *p=v?shader(code,size,"relayFragment",SDL_GPU_SHADERSTAGE_FRAGMENT,2,2):NULL;
+    if(!p){if(v)SDL_ReleaseGPUShader(gpu,v);free(code);return 0;}
     const SDL_GPUVertexAttribute attrs[]={
         {0,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,offsetof(Vertex,pos)},
         {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,offsetof(Vertex,color)},
@@ -81,9 +83,27 @@ static int setup(void) {
         water_pipeline=SDL_CreateGPUGraphicsPipeline(gpu,&info);
     }
     SDL_ReleaseGPUShader(gpu,p);SDL_ReleaseGPUShader(gpu,v);
-    return pipeline!=NULL && water_pipeline!=NULL;
+    v=pipeline&&water_pipeline?shader(code,size,"hikerVertex",SDL_GPU_SHADERSTAGE_VERTEX,1,1):NULL;
+    p=v?shader(code,size,"hikerFragment",SDL_GPU_SHADERSTAGE_FRAGMENT,0,1):NULL;
+    free(code);
+    if(p) {
+        const SDL_GPUVertexAttribute actor_attrs[]={
+            {0,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,offsetof(HikerVertex,pos)},
+            {1,0,SDL_GPU_VERTEXELEMENTFORMAT_UBYTE4_NORM,offsetof(HikerVertex,unused)},
+            {2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,offsetof(HikerVertex,uv)},
+        };
+        const SDL_GPUVertexBufferDescription actor_binding={0,sizeof(HikerVertex),SDL_GPU_VERTEXINPUTRATE_VERTEX,0};
+        target.blend_state.enable_blend=false;
+        info.vertex_shader=v;info.fragment_shader=p;
+        info.vertex_input_state=(SDL_GPUVertexInputState){&actor_binding,1,actor_attrs,3};
+        info.depth_stencil_state.enable_depth_write=true;
+        hiker_pipeline=SDL_CreateGPUGraphicsPipeline(gpu,&info);
+        SDL_ReleaseGPUShader(gpu,p);
+    }
+    if(v)SDL_ReleaseGPUShader(gpu,v);
+    return hiker_pipeline!=NULL;
 }
-static int art_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,const char *path) {
+static int rgba_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,const char *path,const uint8_t *memory) {
     const unsigned bytes=width*height*4u;
     const SDL_GPUTextureCreateInfo target={.type=SDL_GPU_TEXTURETYPE_2D,.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
         .usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,.width=width,.height=height,
@@ -95,10 +115,11 @@ static int art_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,c
     const SDL_GPUTransferBufferCreateInfo info={SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes,0};
     SDL_GPUTransferBuffer *staging=SDL_CreateGPUTransferBuffer(gpu,&info);
     if(!staging)return 0;
-    FILE *f=fopen(path,"rb");
-    void *dst=f?SDL_MapGPUTransferBuffer(gpu,staging,false):NULL;
-    int ok=dst && fread(dst,1,bytes,f)==bytes && fgetc(f)==EOF && !ferror(f);
-    if(!ok && (!f || dst))SDL_SetError("无法加载山林图集 %s (%u bytes)",path,bytes);
+    FILE *f=path?fopen(path,"rb"):NULL;
+    void *dst=(memory||f)?SDL_MapGPUTransferBuffer(gpu,staging,false):NULL;
+    int ok=dst && (memory || (fread(dst,1,bytes,f)==bytes && fgetc(f)==EOF && !ferror(f)));
+    if(dst && memory)memcpy(dst,memory,bytes);
+    if(!ok && (!f || dst))SDL_SetError("无法加载 RGBA 图集 %s (%u bytes)",path?path:"pose",bytes);
     if(dst)SDL_UnmapGPUTransferBuffer(gpu,staging);
     if(f)fclose(f);
     if(ok) {
@@ -115,8 +136,9 @@ static int art_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,c
     return ok;
 }
 static int art_textures(const Valley *world) {
-    if(!art_texture(&materials,MATERIAL_SIDE,MATERIAL_SIDE,"Assets/woods-materials.rgba") ||
-       !art_texture(&sun_map,SUN_MAP_W,SUN_MAP_H,"Assets/woods-sun.rgba"))return 0;
+    if(!rgba_texture(&materials,MATERIAL_SIDE,MATERIAL_SIDE,"Assets/woods-materials.rgba",NULL) ||
+       !rgba_texture(&sun_map,SUN_MAP_W,SUN_MAP_H,"Assets/woods-sun.rgba",NULL) ||
+       !rgba_texture(&hiker_albedo,1024,1024,"Assets/hiker-albedo.rgba",NULL))return 0;
     SDL_GPUSamplerCreateInfo sampler={.min_filter=SDL_GPU_FILTER_LINEAR,.mag_filter=SDL_GPU_FILTER_LINEAR,
         .address_mode_u=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,.address_mode_v=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
     material_sampler=SDL_CreateGPUSampler(gpu,&sampler);
@@ -170,13 +192,15 @@ static int upload_data(SDL_GPUBuffer **out,SDL_GPUBufferUsageFlags usage,const v
 static int upload(const Valley *world) {
     Mesh mesh={0};Uint64 start=SDL_GetTicksNS();
     if(!mesh_build(&mesh,world)){mesh_free(&mesh);return SDL_SetError("龙王河谷几何超过预算");}
-    sky=mesh.sky;far=mesh.far;props=mesh.props;water=mesh.water;
-    near_count=mesh.near_count;
-    int fits=near_count && wire_fits(&mesh,sky) && wire_fits(&mesh,far)
+    sky=mesh.sky;props=mesh.props;water=mesh.water;
+    near_count=mesh.near_count;far_count=mesh.far_count;
+    int fits=near_count && far_count && wire_fits(&mesh,sky)
         && wire_fits(&mesh,props) && wire_fits(&mesh,water);
     for(unsigned i=0;fits && i<near_count;i++)fits=wire_fits(&mesh,mesh.near[i]);
+    for(unsigned i=0;fits && i<far_count;i++)fits=!mesh.far_tiles[i].count||wire_fits(&mesh,mesh.far_tiles[i]);
     if(!fits){mesh_free(&mesh);return SDL_SetError("地形批次超出宿主预算");}
     memcpy(near,mesh.near,near_count*sizeof(*near));
+    memcpy(far_tiles,mesh.far_tiles,far_count*sizeof(*far_tiles));
     const unsigned vertex_bytes=mesh.used*sizeof(Vertex),index_bytes=mesh.index_count*sizeof(uint32_t);
     const unsigned vertices=mesh.used,indices=mesh.index_count;
     int ok=upload_data(&buffer,SDL_GPU_BUFFERUSAGE_VERTEX,mesh.vertices,vertex_bytes);
@@ -191,10 +215,10 @@ static int upload(const Valley *world) {
     return ok;
 }
 static int upload_extension(const Valley *world) {
-    Mesh m={0};int ok=mesh_extension_ground(&m,world)&&wire_fits(&m,m.props);
+    Mesh m={0};int ok=mesh_extension_ground(&m,world)&&wire_fits(&m,m.camps[0])&&wire_fits(&m,m.camps[1]);
     for(unsigned i=0;ok&&i<m.near_count;i++)ok=wire_fits(&m,m.near[i]);
     if(ok) {
-        route_count=m.near_count;camp_props=m.props;
+        route_count=m.near_count;memcpy(camp_props,m.camps,sizeof camp_props);
         memcpy(route_groups,m.near,route_count*sizeof(*route_groups));
         ok=upload_data(&route_buffer,SDL_GPU_BUFFERUSAGE_VERTEX,m.vertices,m.used*sizeof(Vertex))&&
             upload_data(&route_index,SDL_GPU_BUFFERUSAGE_INDEX,m.indices,m.index_count*sizeof(uint32_t));
@@ -205,27 +229,43 @@ static unsigned read_u16(const unsigned char *p){return p[0]|(unsigned)p[1]<<8;}
 static unsigned read_u32(const unsigned char *p){return read_u16(p)|(uint32_t)read_u16(p+2)<<16;}
 static int upload_hiker(void) {
     FILE *f=fopen("Assets/hiker.lwh","rb");
-    unsigned char header[16],row[16];
-    unsigned n=0;Vertex *vertices=NULL;int ok=0;
+    unsigned char header[16],row[10];
+    unsigned n=0,count=0,frames=0;
+    HikerVertex *vertices=NULL;uint8_t *pixels=NULL;uint32_t *indices=NULL;int ok=0;
     if(!f)return SDL_SetError("找不到徒步者模型");
-    if(fread(header,1,sizeof header,f)!=sizeof header||memcmp(header,"LWH1",4)||
-       read_u32(header+8)||read_u32(header+12))goto finish;
-    n=read_u32(header+4);
-    if(n<3000||n>40000||n%3)goto finish;
-    vertices=(Vertex *)malloc((size_t)n*sizeof *vertices);
-    if(!vertices)goto finish;
+    if(fread(header,1,sizeof header,f)!=sizeof header||memcmp(header,"LWH2",4))goto finish;
+    n=read_u32(header+4);count=read_u32(header+8);frames=read_u32(header+12);
+    if(n<4000||n>40000||count>180000||count<6000||count%3||frames<8||frames>24||
+       (size_t)n*(frames+1)*2>HIKER_POSE_WIDTH*HIKER_POSE_HEIGHT)goto finish;
+    vertices=(HikerVertex *)calloc(n,sizeof *vertices);
+    pixels=(uint8_t *)calloc(HIKER_POSE_WIDTH*HIKER_POSE_HEIGHT,4);
+    indices=(uint32_t *)malloc((size_t)count*sizeof *indices);
+    if(!vertices||!pixels||!indices)goto finish;
     for(unsigned i=0;i<n;i++) {
-        if(fread(row,1,sizeof row,f)!=sizeof row||row[13]||read_u16(row+14))goto finish;
-        vertices[i]=(Vertex){.pos={(int16_t)read_u16(row)/4096.f,
-            (int16_t)read_u16(row+2)/4096.f,(int16_t)read_u16(row+4)/4096.f},
-            .color={row[10],row[11],row[12],9},
-            .oct={(int16_t)read_u16(row+6)/32767.f,(int16_t)read_u16(row+8)/32767.f}};
+        if(fread(row,1,4,f)!=4)goto finish;
+        vertices[i].pos.x=(float)i;
+        vertices[i].uv[0]=read_u16(row)*(1.f/65536.f);
+        vertices[i].uv[1]=read_u16(row+2)*(1.f/65536.f);
+    }
+    for(unsigned i=0;i<count;i++) {
+        if(fread(row,1,4,f)!=4||(indices[i]=read_u32(row))>=n)goto finish;
+    }
+    for(unsigned j=0;j<=frames;j++)for(unsigned i=0;i<n;i++) {
+        if(fread(row,1,sizeof row,f)!=sizeof row)goto finish;
+        // Two texels per vertex pose: three signed 16-bit positions and a
+        // signed oct normal in two 8-bit channels. Mesh remains GPU-resident.
+        uint8_t *dst=pixels+8*((size_t)j*n+i);
+        memcpy(dst,row,6);
+        dst[6]=(uint8_t)lroundf(127.5f*(1+clampf((int16_t)read_u16(row+6)/32767.f,-1,1)));
+        dst[7]=(uint8_t)lroundf(127.5f*(1+clampf((int16_t)read_u16(row+8)/32767.f,-1,1)));
     }
     if(fgetc(f)!=EOF||ferror(f))goto finish;
-    ok=upload_data(&hiker_buffer,SDL_GPU_BUFFERUSAGE_VERTEX,vertices,n*sizeof(Vertex));
-    if(ok){hiker_count=n;printf("LONGWANG hiker vertices=%u\n",n);fflush(stdout);}
+    ok=upload_data(&hiker_buffer,SDL_GPU_BUFFERUSAGE_VERTEX,vertices,n*sizeof *vertices)&&
+        upload_data(&hiker_indices,SDL_GPU_BUFFERUSAGE_INDEX,indices,count*sizeof *indices)&&
+        rgba_texture(&hiker_poses,HIKER_POSE_WIDTH,HIKER_POSE_HEIGHT,NULL,pixels);
+    if(ok){hiker_vertices=n;hiker_frames=frames;hiker_count=count;printf("LONGWANG hiker vertices=%u poses=%u\n",n,frames+1);fflush(stdout);}
 finish:
-    free(vertices);fclose(f);
+    free(vertices);free(indices);free(pixels);fclose(f);
     return ok?1:SDL_SetError("徒步者模型损坏或上传失败");
 }
 static void release_tile(RenderTile *tile) {
@@ -233,62 +273,81 @@ static void release_tile(RenderTile *tile) {
     if(tile->index)SDL_ReleaseGPUBuffer(gpu,tile->index);
     *tile=(RenderTile){0};
 }
-static int start_tile(RenderTile *slot,const TrailTile *t) {
+static int start_tile(RenderTile *slot,int x,int z,int lod) {
     Mesh *m=&vegetation_staging;
     m->failed=0;m->used=m->index_count=0;
-    int ok=mesh_extension_plants(m,live_world,t);
-    if(ok&&m->props.count)ok=wire_fits(m,m->props)&&
+    int ok=mesh_plants(m,live_world,x,z,lod);
+    for(unsigned off=0;ok&&off<m->props.count;off+=PLANT_DRAW_CHUNK){
+        Span chunk=m->props;
+        chunk.first+=off;chunk.count=m->props.count-off;
+        if(chunk.count>PLANT_DRAW_CHUNK)chunk.count=PLANT_DRAW_CHUNK;
+        ok=wire_fits(m,chunk);
+    }
+    if(ok&&m->props.count)ok=
         upload_data(&slot->vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
         upload_data(&slot->index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t));
-    if(ok){slot->tile=t;slot->shape=m->props;}
+    if(ok){slot->x=x;slot->z=z;slot->lod=lod;slot->ready=1;slot->shape=m->props;}
     else release_tile(slot);
     return ok;
 }
-static float tile_distance(const TrailTile *t,float x,float z) {
-    const float dx=t->x*32.f+16-x,dz=t->z*32.f+16-z;
+static float tile_distance(int tx,int tz,float x,float z) {
+    const float dx=tx*32.f+16-x,dz=tz*32.f+16-z;
     return dx*dx+dz*dz;
 }
+static int plant_detail(float d2,int current) {
+    static const float edge[]={57,103,155};
+    if(current<0) {
+        current=0;
+        while(current<3&&d2>edge[current]*edge[current])current++;
+    } else {
+        while(current<3&&d2>(edge[current]+10)*(edge[current]+10))current++;
+        while(current>0&&d2<(edge[current-1]-8)*(edge[current-1]-8))current--;
+    }
+    return current;
+}
 static void stream_plants(const Walker *w) {
-    if(!live_world||w->mark<247.f)return;
-    const Waypoint ahead=valley_at(live_world,w->mark+(w->assisted?fminf(62.f,w->speed*3.7f):12.f));
+    if(!live_world||hypotf(w->foot.x-plant_wait_x,w->foot.z-plant_wait_z)<3.f)return;
+    const int at_x=(int)floorf(w->foot.x/32),at_z=(int)floorf(w->foot.z/32);
+    int resident[15][15];
+    for(unsigned i=0;i<15;i++)for(unsigned j=0;j<15;j++)resident[i][j]=-1;
     for(unsigned i=0;i<PLANT_POOL;i++) {
-        const TrailTile *t=plants[i].tile;
-        if(t&&tile_distance(t,w->foot.x,w->foot.z)>121.f*121.f&&
-           tile_distance(t,ahead.x,ahead.z)>112.f*112.f)release_tile(&plants[i]);
+        RenderTile *t=&plants[i];
+        if(!t->ready)continue;
+        const int x=t->x-at_x+7,z=t->z-at_z+7;
+        if(x<0||x>=15||z<0||z>=15||tile_distance(t->x,t->z,w->foot.x,w->foot.z)>228.f*228.f)
+            release_tile(t);
+        else resident[z][x]=(int)i;
     }
-    unsigned slot=0;while(slot<PLANT_POOL&&plants[slot].tile)slot++;
-    const TrailTile *next=NULL;float score=1.e20f;
-    const int min_z=(int)floorf((fminf(w->foot.z,ahead.z)-104.f)/32.f);
-    const int max_z=(int)floorf((fmaxf(w->foot.z,ahead.z)+104.f)/32.f);
-    unsigned lo=0,hi=live_world->extension_count;
-    while(lo<hi) {
-        const unsigned middle=lo+(hi-lo)/2;
-        if(live_world->extension[middle].z<min_z)lo=middle+1;
-        else hi=middle;
+    unsigned slot=0;while(slot<PLANT_POOL&&plants[slot].ready)slot++;
+    float score=1.e20f;int tx=0,tz=0,new_lod=-1,update=-1;
+    for(int z=0;z<15;z++)for(int x=0;x<15;x++){
+        const int a=at_x+x-7,b=at_z+z-7,index=resident[z][x];
+        const float distance=tile_distance(a,b,w->foot.x,w->foot.z);
+        if(distance>208.f*208.f)continue;
+        const int want=plant_detail(distance,index<0?-1:plants[index].lod);
+        if(index>=0&&want==plants[index].lod)continue;
+        const float s=distance+(index>=0?140.f:0.f);
+        if(s<score){score=s;tx=a;tz=b;new_lod=want;update=index;}
     }
-    for(unsigned i=lo;i<live_world->extension_count;i++) {
-        const TrailTile *t=&live_world->extension[i];
-        if(t->z>max_z)break;
-        const float local=tile_distance(t,w->foot.x,w->foot.z),nearby=tile_distance(t,ahead.x,ahead.z);
-        if(local>87.f*87.f&&nearby>73.f*73.f)continue;
-        const float s=fminf(local,nearby+.25f*local);
-        if(s>=score)continue;
-        unsigned j=0;while(j<PLANT_POOL&&plants[j].tile!=t)j++;
-        if(j==PLANT_POOL){score=s;next=t;}
-    }
-    if(!next)return;
-    if(slot==PLANT_POOL) {
-        float longest=score+960.f;
+    if(new_lod<0){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;return;}
+    if(update>=0)slot=(unsigned)update;
+    else if(slot==PLANT_POOL) {
+        float longest=score+1040.f;
         for(unsigned j=0;j<PLANT_POOL;j++) {
-            const TrailTile *t=plants[j].tile;
-            const float local=tile_distance(t,w->foot.x,w->foot.z);
-            const float d=fminf(local,tile_distance(t,ahead.x,ahead.z)+.25f*local);
+            const RenderTile *t=&plants[j];
+            const float d=tile_distance(t->x,t->z,w->foot.x,w->foot.z);
             if(d>longest){longest=d;slot=j;}
         }
-        if(slot==PLANT_POOL)return;
-        release_tile(&plants[slot]);
     }
-    if(!start_tile(&plants[slot],next)&&stream_failures++==0) {
+    if(slot==PLANT_POOL){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;return;}
+    RenderTile fresh={0};
+    if(start_tile(&fresh,tx,tz,new_lod)) {
+        release_tile(&plants[slot]);plants[slot]=fresh;
+        if(!(planted_lods&(1u<<new_lod))){
+            planted_lods|=1u<<new_lod;
+            printf("LONGWANG vegetation LOD%d ready\n",new_lod);fflush(stdout);
+        }
+    } else if(stream_failures++==0) {
         fprintf(stderr,"LONGWANG vegetation tile unavailable: %s\n",SDL_GetError());fflush(stderr);
     }
 }
@@ -308,6 +367,8 @@ int video_open(int width,int height,const Valley *world) {
     stage="地形上传";if(!upload(world))goto error;
     stage="延伸地形";if(!upload_extension(world))goto error;
     stage="徒步者";if(!upload_hiker())goto error;
+    stage="植被图集";
+    if(!mesh_load_plant_library("Assets/plants.lwp")){SDL_SetError("植被模型无法读取");goto error;}
     live_world=world;
     surface_w=width;surface_h=height;
     return 1;
@@ -318,18 +379,23 @@ error:
 void video_close(void) {
     for(unsigned i=0;i<PLANT_POOL;i++)release_tile(&plants[i]);
     mesh_free(&vegetation_staging);
+    mesh_free_plant_library();
     if(route_buffer)SDL_ReleaseGPUBuffer(gpu,route_buffer);
     if(route_index)SDL_ReleaseGPUBuffer(gpu,route_index);
     if(hiker_buffer)SDL_ReleaseGPUBuffer(gpu,hiker_buffer);
+    if(hiker_indices)SDL_ReleaseGPUBuffer(gpu,hiker_indices);
     if(depth)SDL_ReleaseGPUTexture(gpu,depth);
     if(materials)SDL_ReleaseGPUTexture(gpu,materials);
     if(sun_map)SDL_ReleaseGPUTexture(gpu,sun_map);
+    if(hiker_albedo)SDL_ReleaseGPUTexture(gpu,hiker_albedo);
+    if(hiker_poses)SDL_ReleaseGPUTexture(gpu,hiker_poses);
     if(material_sampler)SDL_ReleaseGPUSampler(gpu,material_sampler);
     if(shadow_sampler)SDL_ReleaseGPUSampler(gpu,shadow_sampler);
     if(buffer)SDL_ReleaseGPUBuffer(gpu,buffer);
     if(index_buffer)SDL_ReleaseGPUBuffer(gpu,index_buffer);
     if(pipeline)SDL_ReleaseGPUGraphicsPipeline(gpu,pipeline);
     if(water_pipeline)SDL_ReleaseGPUGraphicsPipeline(gpu,water_pipeline);
+    if(hiker_pipeline)SDL_ReleaseGPUGraphicsPipeline(gpu,hiker_pipeline);
     if(window){
         if(gpu)SDL_ReleaseWindowFromGPUDevice(gpu,window);
         SDL_DestroyWindow(window);
@@ -338,8 +404,10 @@ void video_close(void) {
     if(initialized)SDL_QuitSubSystem(SDL_INIT_VIDEO);
     depth=NULL;buffer=index_buffer=NULL;pipeline=water_pipeline=NULL;window=NULL;gpu=NULL;initialized=0;depth_w=depth_h=0;
     materials=sun_map=NULL;material_sampler=shadow_sampler=NULL;
-    route_buffer=route_index=hiker_buffer=NULL;live_world=NULL;
-    route_count=hiker_count=stream_failures=0;
+    route_buffer=route_index=hiker_buffer=hiker_indices=NULL;live_world=NULL;
+    hiker_albedo=hiker_poses=NULL;hiker_pipeline=NULL;
+    planted_lods=0;plant_wait_x=plant_wait_z=INFINITY;
+    route_count=far_count=hiker_count=hiker_vertices=hiker_frames=stream_failures=0;
     surface_w=surface_h=0;
 }
 const char *video_error(void) { return diagnostic; }
@@ -448,6 +516,16 @@ int video_draw(const Walker *w,float clock) {
     if(!target || !x || !y)return SDL_SubmitGPUCommandBuffer(cmd)?0:-1;
     if(!build_depth(x,y)){SDL_CancelGPUCommandBuffer(cmd);return -1;}
     Camera c=camera(w,(float)x/(float)y,clock);
+    unsigned pose_a=0,pose_b=0;
+    if(w->pace>.035f && hiker_frames) {
+        const float frame=w->step_phase*(hiker_frames/6.2831853f);
+        const unsigned step=(unsigned)frame;
+        pose_a=1+step%hiker_frames;pose_b=1+(step+1)%hiker_frames;
+        c.pose[2]=frame-floorf(frame);
+    } else c.pose[2]=0;
+    c.actor[3]=(float)hiker_vertices;
+    c.forward[3]=(float)pose_a;
+    c.pose[3]=(float)pose_b;
     const Frustum clip=make_frustum(&c);
     const SDL_GPUColorTargetInfo color={.texture=target,.clear_color={.38f,.52f,.65f,1},
         .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE};
@@ -462,7 +540,6 @@ int video_draw(const Walker *w,float clock) {
     const SDL_GPUTextureSamplerBinding textures[]={{materials,material_sampler},{sun_map,shadow_sampler}};
     SDL_BindGPUFragmentSamplers(pass,0,textures,2);
     bind_mesh(pass,buffer,index_buffer);
-    draw(pass,far);
     for(unsigned i=0;i<near_count;i++) {
         const Span a=near[i];
         // Keep resident ranges stable near the camera, but never upload the
@@ -473,19 +550,33 @@ int video_draw(const Walker *w,float clock) {
     draw(pass,props);
     bind_mesh(pass,route_buffer,route_index);
     for(unsigned i=0;i<route_count;i++)if(sees_tile(&clip,route_groups[i]))draw(pass,route_groups[i]);
-    draw(pass,camp_props);
+    for(unsigned i=0;i<2;i++)if(sees_tile(&clip,camp_props[i]))draw(pass,camp_props[i]);
     for(unsigned i=0;i<PLANT_POOL;i++) {
         const RenderTile *t=&plants[i];
-        if(!t->tile||!t->shape.count||!sees_tile(&clip,t->shape))continue;
-        bind_mesh(pass,t->vertex,t->index);draw(pass,t->shape);
-    }
-    if(w->third_person) {
-        bind_mesh(pass,hiker_buffer,NULL);
-        SDL_DrawGPUPrimitives(pass,hiker_count,1,0,0);
+        if(!t->ready||!t->shape.count||!sees_tile(&clip,t->shape))continue;
+        bind_mesh(pass,t->vertex,t->index);
+        for(unsigned off=0;off<t->shape.count;off+=PLANT_DRAW_CHUNK){
+            Span chunk=t->shape;chunk.first+=off;chunk.count-=off;
+            if(chunk.count>PLANT_DRAW_CHUNK)chunk.count=PLANT_DRAW_CHUNK;
+            draw(pass,chunk);
+        }
     }
     bind_mesh(pass,buffer,index_buffer);
-    // Depth rejects the full-screen sky wherever opaque geometry was drawn.
+    // The nearby trail and trees already hold depth, so the ridges and the
+    // sky do not shade the same pixels underneath them.
+    for(unsigned i=0;i<far_count;i++)if(sees_tile(&clip,far_tiles[i]))draw(pass,far_tiles[i]);
     draw(pass,sky);
+    if(w->third_person) {
+        const SDL_GPUTextureSamplerBinding albedo={hiker_albedo,material_sampler};
+        const SDL_GPUTextureSamplerBinding poses={hiker_poses,shadow_sampler};
+        SDL_BindGPUGraphicsPipeline(pass,hiker_pipeline);
+        bind_mesh(pass,hiker_buffer,hiker_indices);
+        SDL_BindGPUVertexSamplers(pass,0,&poses,1);
+        SDL_BindGPUFragmentSamplers(pass,0,&albedo,1);
+        SDL_DrawGPUIndexedPrimitives(pass,hiker_count,1,0,0,0);
+        bind_mesh(pass,buffer,index_buffer);
+        SDL_BindGPUFragmentSamplers(pass,0,textures,2);
+    }
     SDL_BindGPUGraphicsPipeline(pass,water_pipeline);
     draw(pass,water);
     SDL_EndGPURenderPass(pass);

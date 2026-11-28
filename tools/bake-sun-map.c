@@ -26,24 +26,38 @@ static void raster(uint16_t *depth,Vec a,Vec b,Vec c) {
         if(d<*out)*out=d;
     }
 }
+static int bake_mesh(uint16_t *depth,const float matrix[16],const Mesh *mesh) {
+    if(!mesh->used)return 1;
+    Vec *points=malloc(mesh->used*sizeof *points);
+    if(!points)return 0;
+    for(unsigned i=0;i<mesh->used;i++)points[i]=image_point(matrix,mesh->vertices[i].pos);
+    for(unsigned i=0;i+2<mesh->index_count;i+=3) {
+        unsigned a=mesh->indices[i],b=mesh->indices[i+1],c=mesh->indices[i+2];
+        const unsigned role=mesh->vertices[a].color[3];
+        if(role!=4 && role!=5 && role!=8)raster(depth,points[a],points[b],points[c]);
+    }
+    free(points);
+    return 1;
+}
 int main(int argc,char **argv) {
     if(argc!=2)return 2;
     Valley world={0};Mesh mesh={0};
-    uint16_t *depth=NULL;unsigned char *image=NULL;Vec *points=NULL;FILE *output=NULL;
+    uint16_t *depth=NULL;unsigned char *image=NULL;FILE *output=NULL;
     const size_t pixels=(size_t)SUN_MAP_W*SUN_MAP_H;
     int ok=0;
-    if(!valley_load(&world) || !mesh_build(&mesh,&world))goto done;
+    if(!valley_load(&world) || !mesh_load_plant_library("Assets/plants.lwp") || !mesh_build(&mesh,&world))goto done;
     float m[16];valley_sun_map(&world,m);
     depth=malloc(pixels*sizeof *depth);image=malloc(pixels*4);
-    points=malloc(mesh.used*sizeof *points);
-    if(!depth || !image || !points)goto done;
+    if(!depth || !image)goto done;
     for(size_t i=0;i<pixels;i++)depth[i]=UINT16_MAX;
-    for(unsigned i=0;i<mesh.used;i++)points[i]=image_point(m,mesh.vertices[i].pos);
-    for(unsigned i=0;i+2<mesh.index_count;i+=3) {
-        unsigned a=mesh.indices[i],b=mesh.indices[i+1],c=mesh.indices[i+2];
-        const unsigned role=mesh.vertices[a].color[3];
-        if(role==4 || role==5 || role==8)continue; // Stream, sky, and waymarks.
-        raster(depth,points[a],points[b],points[c]);
+    if(!bake_mesh(depth,m,&mesh))goto done;
+    mesh_free(&mesh);
+    // Vegetation is no longer stored in the permanent terrain mesh.
+    // Raster one tile at a time to retain identical high-detail shadows.
+    for(unsigned z=0;z+32<world.near.h;z+=32)for(unsigned x=0;x+32<world.near.w;x+=32){
+        const int tx=(world.near.x+(int)x)/32,tz=(world.near.z+(int)z)/32;
+        if(!mesh_plants(&mesh,&world,tx,tz,0)||!bake_mesh(depth,m,&mesh))goto done;
+        mesh.used=mesh.index_count=0;
     }
     for(size_t i=0;i<pixels;i++) {
         image[4*i]=(unsigned char)(depth[i]>>8);
@@ -54,6 +68,6 @@ int main(int argc,char **argv) {
     if(output){ok=fwrite(image,4,pixels,output)==pixels;ok=fclose(output)==0 && ok;}
 done:
     if(!ok)fputs("Failed to bake the Longwang Valley sun map.\n",stderr);
-    free(depth);free(image);free(points);mesh_free(&mesh);valley_free(&world);
+    free(depth);free(image);mesh_free(&mesh);mesh_free_plant_library();valley_free(&world);
     return ok?0:1;
 }

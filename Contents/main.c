@@ -18,7 +18,9 @@ static Walker walker;
 static Meter window_meter,trail_meter;
 static int width=INITIAL_W,height=INITIAL_H,seen_layout,state,look_active,fail_streak,final_report;
 static int configured_w,configured_h,reported_move,reported_look;
-static int debug_open,reported_fire,map_finished;
+static int debug_open,reported_fire,map_finished,bigmap,map_pick_valid;
+static float map_scale,map_cx,map_cz,map_selected_x,map_selected_z;
+static int map_w,map_h;
 static float forward,strafe,grab_yaw,grab_pitch,accumulator;
 static float map_x=INFINITY,map_z=INFINITY,map_yaw;
 static Uint64 opened_at,started_at,last_ns,opened_after,resize_at,hud_at;
@@ -55,7 +57,7 @@ static void adjust_thumb(AutoTree root,float x,float y) {
     AutoTree dot=ccd_ui_id(root,"aotai-thumb");dot.x=33+24*x;dot.y=33+24*y;
 }
 static void move(AutoTree root,AutoTree sender) {
-    if(state!=1 || debug_open || !opened_after || walker.finished)return;
+    if(state!=1 || debug_open || bigmap || !opened_after)return;
     const double dx=(double)sender.dx,dy=(double)sender.dy;
     float x=0,y=0;
     if(!gesture_done(sender) && isfinite(dx) && isfinite(dy)) {
@@ -72,7 +74,7 @@ static void move(AutoTree root,AutoTree sender) {
 }
 static void look(AutoTree root,AutoTree sender) {
     (void)root;
-    if(state!=1 || debug_open || !opened_after || gesture_done(sender)) {look_active=0;return;}
+    if(state!=1 || debug_open || bigmap || !opened_after || gesture_done(sender)) {look_active=0;return;}
     const double dx=(double)sender.dx,dy=(double)sender.dy;
     if(!isfinite(dx) || !isfinite(dy))return;
     if(!look_active) {
@@ -86,7 +88,7 @@ static void look(AutoTree root,AutoTree sender) {
     }
 }
 static void toggle_walk(AutoTree root,AutoTree sender) {
-    (void)sender;if(state!=1 || debug_open || !opened_after)return;
+    (void)sender;if(state!=1 || debug_open || bigmap || !opened_after)return;
     if(walker.finished) {
         walker_reset(&walker,&valley);
         window_meter=(Meter){0};trail_meter=(Meter){0};final_report=reported_fire=0;last_status=-1;
@@ -146,6 +148,17 @@ static void camera_mode(AutoTree root,AutoTree sender) {
     printf("LONGWANG camera mode=%u\n",walker.third_person);fflush(stdout);
 }
 static void toggle_debug(AutoTree root,AutoTree sender);
+static void open_debug_map(AutoTree root,AutoTree sender);
+static void open_map(AutoTree root,AutoTree sender);
+static void rebuild_bigmap(AutoTree root);
+static void face_hiker(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(!debug_open)return;
+    walker.third_person=1;
+    walker.yaw=remainderf(walker.heading+3.14159265f,6.2831853f);
+    walker.pitch=-.045f;
+    ccd_ui_id(root,"aotai-camera").text="第三人称";
+}
 static AutoTree debug_panel(void) {
     const int w=width>=320?280:width-20;
     char title[40];snprintf(title,sizeof title,"行走速度 · %u×",walker.speed);
@@ -163,12 +176,16 @@ static AutoTree debug_panel(void) {
     tree_array_append(choices,@{type:"buttonArea",id:"aotai-camera-toggle",width:92,height:33,
         cornerRadius:9,sub:views,action:change_camera});
     tree_array_append(rows,@{type:"hstack",spacing:5,sub:choices});
+    AutoTree more=tree_newarr();
+    tree_array_append(more,control("aotai-map-debug","地图瞬移",88,34,"#365849",&open_debug_map));
+    tree_array_append(more,control("aotai-face-hiker","查看人物正面",108,34,"#30473B",&face_hiker));
+    tree_array_append(rows,@{type:"hstack",spacing:6,sub:more});
     tree_array_append(tabs,@{type:"vstack",spacing:5,sub:rows});
-    return @{type:"zstack",width:w,height:148,cornerRadius:13,colorbg:"#152920",sub:tabs};
+    return @{type:"zstack",width:w,height:192,cornerRadius:13,colorbg:"#152920",sub:tabs};
 }
 static void toggle_debug(AutoTree root,AutoTree sender) {
     (void)sender;
-    if(state!=1||!opened_after)return;
+    if(state!=1||!opened_after||bigmap)return;
     debug_open=!debug_open;look_active=0;forward=strafe=accumulator=0;
     adjust_thumb(root,0,0);
     AutoTree overlay=ccd_ui_id(root,"aotai-debug-overlay"),items=tree_newarr();
@@ -182,6 +199,164 @@ static void toggle_debug(AutoTree root,AutoTree sender) {
 }
 static void add_line(AutoTree bits,float x,float y,float x2,float y2,const char *color,float size) {
     tree_array_append(bits,@{type:"drawLine",x:x,y:y,x2:x2,y2:y2,stroke:color,lineWidth:size});
+}
+static const float stops[]={0,50,TRAIL_FIRE_METRE,TRAIL_CAMP_METRE,TRAIL_END_METRE};
+static const char *stop_names[]={"旧入口","浅溪渡口","火烧坡","药棚营地","2900 营地"};
+static float screen_x(float x){return map_w*.5f+(x-map_cx)*map_scale;}
+static float screen_z(float z){return map_h*.5f+(z-map_cz)*map_scale;}
+static void path_command(AutoTree path,const char *type,float x,float y) {
+    tree_array_append(path,@{type:type,x:x,y:y});
+}
+static void marker(AutoTree path,float x,float y,float r,const char *fill) {
+    tree_array_append(path,@{type:"drawEllipse",x:x-r,y:y-r,width:r*2,height:r*2,
+        fill:fill,stroke:"#F0F6E9",lineWidth:1.2});
+}
+static void close_map(AutoTree root,AutoTree sender) {
+    (void)sender;
+    bigmap=map_pick_valid=0;
+    rebuild_bigmap(root);
+}
+static void draw_map_pin(AutoTree root) {
+    AutoTree symbol=tree_newarr();
+    if(map_pick_valid)marker(symbol,screen_x(map_selected_x),screen_z(map_selected_z),6,"#FC9367");
+    ccd_ui_id(root,"aotai-world-pin").sub=symbol;
+}
+static void select_point(AutoTree root,float x,float z) {
+    if(bigmap!=2)return;
+    map_selected_x=x;map_selected_z=z;
+    map_pick_valid=valley_walkable(&valley,x,z);
+    ccd_ui_id(root,"aotai-map-tip").text=map_pick_valid?"已选中落点 · 点击瞬移确认":"超出可探索区域，请重选";
+    draw_map_pin(root);
+}
+static void select_map(AutoTree root,AutoTree sender) {
+    if(bigmap!=2 || !gesture_done(sender))return;
+    const double x=(double)sender.x,y=(double)sender.y;
+    if(!isfinite(x)||!isfinite(y)||x<0||x>map_w||y<0||y>map_h||map_scale<=0)return;
+    select_point(root,map_cx+(float)(x-map_w*.5)/map_scale,map_cz+(float)(y-map_h*.5)/map_scale);
+}
+static void select_stop(AutoTree root,float metre) {
+    const Waypoint p=valley_at(&valley,metre);
+    select_point(root,p.x,p.z);
+}
+static void select_entry(AutoTree r,AutoTree s){(void)s;select_stop(r,0);}
+static void select_fire(AutoTree r,AutoTree s){(void)s;select_stop(r,TRAIL_FIRE_METRE-8);}
+static void select_yaopeng(AutoTree r,AutoTree s){(void)s;select_stop(r,TRAIL_CAMP_METRE-9);}
+static void select_camp(AutoTree r,AutoTree s){(void)s;select_stop(r,TRAIL_END_METRE-9);}
+static void teleport_map(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(bigmap!=2||!map_pick_valid)return;
+    if(!walker_teleport(&walker,&valley,map_selected_x,map_selected_z)){
+        ccd_ui_id(root,"aotai-map-tip").text="落点有障碍，请在附近重选";
+        return;
+    }
+    float offset;
+    valley_project_world(&valley,walker.foot.x,walker.foot.z,&offset);
+    printf("LONGWANG map teleport x=%.2f z=%.2f mark=%.1f off-trail=%.1fm\n",
+        walker.foot.x,walker.foot.z,walker.mark,offset);fflush(stdout);
+    last_status=-1;map_x=INFINITY;final_report=0;trail_meter=(Meter){0};
+    ccd_ui_id(root,"aotai-autowalk-label").text="沿路前行";
+    close_map(root,sender);
+}
+static void rebuild_bigmap(AutoTree root) {
+    AutoTree overlay=ccd_ui_id(root,"aotai-world-overlay"),items=tree_newarr();
+    overlay.width=bigmap?width:0;overlay.height=bigmap?height:0;
+    if(!bigmap){overlay.sub=items;return;}
+    map_w=(int)fminf(width-26,720);
+    map_h=(int)fminf(height-(bigmap==2?140:100),620);
+    if(map_w<90||map_h<45) {
+        tree_array_append(items,control("aotai-close-map-short","关闭地图",94,34,"#365849",&close_map));
+        overlay.sub=items;return;
+    }
+    const Height *f=&valley.far;
+    map_cx=860;map_cz=-2210;
+    map_scale=fminf((map_w-30)/7900.f,(map_h-25)/12000.f);
+    AutoTree bits=tree_newarr(),route=tree_newarr(),contour=tree_newarr();
+    tree_array_append(bits,@{type:"drawRect",x:0,y:0,width:map_w,height:map_h,radius:7,fill:"#1F342E"});
+    for(unsigned i=0;i<valley.route_count;i+=5)
+        path_command(route,i?"lineTo":"move",screen_x(valley.route[i].x),screen_z(valley.route[i].z));
+    const Waypoint end=valley_at(&valley,TRAIL_END_METRE);
+    path_command(route,"lineTo",screen_x(end.x),screen_z(end.z));
+    // The canvas uses round stroke caps/joins, so a stroke 6 km wide
+    // gives the whole 3 km corridor without square cell artifacts.
+    tree_array_append(bits,@{type:"drawPath",stroke:"#415A46",lineWidth:2*TRAIL_RADIUS*map_scale,sub:route});
+    // Contours are calculated from the same elevation grid as the walking and camera, not a route thumbnail.
+    enum { NX=35,NY=34 };
+    float elevation[NY+1][NX+1];
+    for(int j=0;j<=NY;j++)for(int i=0;i<=NX;i++){
+        const float x=map_cx+(map_w*(i/(float)NX-.5f))/map_scale;
+        const float z=map_cz+(map_h*(j/(float)NY-.5f))/map_scale;
+        elevation[j][i]=valley_height(&valley,x,z)+f->base;
+    }
+    for(int j=0;j<NY;j++)for(int i=0;i<NX;i++){
+        const float px=map_w*(i/(float)NX),py=map_h*(j/(float)NY);
+        const float dx=map_w/(float)NX,dy=map_h/(float)NY;
+        const float ex[4]={px,px+dx,px+dx,px},ey[4]={py,py,py+dy,py+dy};
+        const float v[4]={elevation[j][i],elevation[j][i+1],elevation[j+1][i+1],elevation[j+1][i]};
+        for(int y=1500;y<=3700;y+=250){
+            float xs[4],ys[4];unsigned n=0;
+            for(unsigned k=0;k<4;k++){
+                const unsigned b=(k+1)%4;
+                if((v[k]>=y)==(v[b]>=y))continue;
+                const float a=(y-v[k])/(v[b]-v[k]);
+                xs[n]=ex[k]+a*(ex[b]-ex[k]);ys[n++]=ey[k]+a*(ey[b]-ey[k]);
+            }
+            for(unsigned k=0;k+1<n;k+=2){path_command(contour,"move",xs[k],ys[k]);path_command(contour,"lineTo",xs[k+1],ys[k+1]);}
+        }
+    }
+    tree_array_append(bits,@{type:"drawPath",stroke:"#80927A",lineWidth:.7,opacity:.57,sub:contour});
+    tree_array_append(bits,@{type:"drawPath",stroke:"#F5CF80",lineWidth:2.4,sub:route});
+    for(unsigned i=0;i<sizeof stops/sizeof *stops;i++){
+        if(map_h<190&&i==1)continue;
+        const Waypoint at=valley_at(&valley,stops[i]);
+        const float x=screen_x(at.x),y=screen_z(at.z);
+        marker(bits,x,y,3,"#E1B756");
+        const float shift=i==1?-62:i==2?-60:7;
+        tree_array_append(bits,@{type:"drawText",x:x+shift,y:y+(i==1?6:-8),text:stop_names[i],fontSize:11,color:"#F4F0DE"});
+    }
+    marker(bits,screen_x(walker.foot.x),screen_z(walker.foot.z),4.7,"#58CACC");
+    tree_array_append(bits,@{type:"drawText",x:9,y:8,text:"↑ 北",fontSize:13,color:"#E2ECE0"});
+    const float scale=1000*map_scale;
+    add_line(bits,10,map_h-12,10+scale,map_h-12,"#D4E1D8",1.8);
+    tree_array_append(bits,@{type:"drawText",x:10,y:map_h-28,text:"1 km",fontSize:10,color:"#D4E1D8"});
+    AutoTree stack=tree_newarr(),header=tree_newarr(),planes=tree_newarr(),footer=tree_newarr();
+    tree_array_append(header,label("",bigmap==2?"地形地图 · Debug":"地形地图",17,"#E6F2E8"));
+    tree_array_append(header,control("aotai-close-map","关闭地图",78,33,"#365849",&close_map));
+    tree_array_append(stack,@{type:"hstack",spacing:12,sub:header});
+    tree_array_append(planes,canvas("aotai-world-map",bits,map_w,map_h));
+    tree_array_append(planes,canvas("aotai-world-pin",tree_newarr(),map_w,map_h));
+    AutoTree board=@{type:"zstack",width:map_w,height:map_h,sub:planes};
+    board.accessibilityLabel="区域地图画布";
+    if(bigmap==2){
+        AutoTree gestures=tree_newarr();
+        tree_array_append(gestures,@{type:"dragGesture",minimumDistance:0,continuous:0,action:&select_map});
+        board.gestures=gestures;
+    }
+    tree_array_append(stack,board);
+    tree_array_append(stack,label("aotai-map-tip",bigmap==2?"选择地图落点，再确认瞬移":"青色为当前位置 · 主线周边 3 公里可探索",12,"#D5E9DC"));
+    if(bigmap==2){
+        tree_array_append(footer,control("aotai-loc-entry","入口",43,30,"#365849",&select_entry));
+        tree_array_append(footer,control("aotai-loc-fire","火烧坡",55,30,"#365849",&select_fire));
+        tree_array_append(footer,control("aotai-loc-yao","药棚",48,30,"#365849",&select_yaopeng));
+        tree_array_append(footer,control("aotai-loc-camp","2900",47,30,"#365849",&select_camp));
+        tree_array_append(footer,control("aotai-map-teleport","确认瞬移",70,30,"#865640",&teleport_map));
+        tree_array_append(stack,@{type:"hstack",spacing:4,sub:footer});
+    }
+    tree_array_append(items,@{type:"vstack",width:map_w+16,height:map_h+(bigmap==2?105:67),spacing:5,
+        cornerRadius:12,colorbg:"#172820",sub:stack});
+    overlay.sub=items;
+    if(map_pick_valid)draw_map_pin(root);
+}
+static void open_map(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(state!=1||!opened_after||debug_open||bigmap)return;
+    forward=strafe=accumulator=0;look_active=0;bigmap=1;map_pick_valid=0;
+    adjust_thumb(root,0,0);rebuild_bigmap(root);
+}
+static void open_debug_map(AutoTree root,AutoTree sender) {
+    if(state!=1||!debug_open||bigmap)return;
+    toggle_debug(root,sender);
+    bigmap=2;map_pick_valid=0;
+    rebuild_bigmap(root);
 }
 static AutoTree map_background(void) {
     AutoTree bits=tree_newarr();
@@ -199,7 +374,7 @@ static void refresh_minimap(AutoTree root) {
     map_x=walker.foot.x;map_z=walker.foot.z;map_yaw=walker.yaw;map_finished=walker.finished;
     AutoTree bits=tree_newarr(),pasts=tree_newarr(),future=tree_newarr();
     int previous_style=-1;
-    const float mid=MAP_SIZE*.5f,scale=.62f,begin=fmaxf(0,walker.mark-54.f),end=fminf(TRAIL_CAMP_METRE,walker.mark+70.f);
+    const float mid=MAP_SIZE*.5f,scale=.62f,begin=fmaxf(0,walker.mark-54.f),end=fminf(TRAIL_END_METRE,walker.mark+70.f);
     Waypoint last=valley_at(&valley,begin);
     float x=mid+(last.x-map_x)*scale,y=mid+(last.z-map_z)*scale;
     for(float step=fminf(begin+4.f,end);step>begin;) {
@@ -217,8 +392,8 @@ static void refresh_minimap(AutoTree root) {
     }
     tree_array_append(bits,@{type:"drawPath",stroke:"#90B3A1",lineWidth:2.1,sub:pasts});
     tree_array_append(bits,@{type:"drawPath",stroke:"#F6DD9A",lineWidth:2.1,sub:future});
-    const float ahead[2]={TRAIL_FIRE_METRE,TRAIL_CAMP_METRE};
-    for(unsigned i=0;i<2;i++) {
+    const float ahead[]={TRAIL_FIRE_METRE,TRAIL_CAMP_METRE,TRAIL_END_METRE};
+    for(unsigned i=0;i<3;i++) {
         if(ahead[i]<begin||ahead[i]>end)continue;
         Waypoint p=valley_at(&valley,ahead[i]);
         float a=mid+(p.x-map_x)*scale,b=mid+(p.z-map_z)*scale;
@@ -255,6 +430,7 @@ static void fit(AutoTree root) {
         tree_array_append(items,debug_panel());
         overlay.sub=items;overlay.width=width;overlay.height=height;
     }
+    if(bigmap)rebuild_bigmap(root);
 }
 static void set_game_controls(AutoTree root,int visible) {
     ccd_ui_id(root,"aotai-stick-anchor").opacity=visible;
@@ -278,14 +454,17 @@ static AutoTree root_nodes(void) {
     tree_array_append(layers,aim);
     AutoTree labels=tree_newarr();
     tree_array_append(labels,chip("aotai-title","鳌太线",18,176,37,"#1A3127"));
-    tree_array_append(labels,chip("aotai-status","旧入口 · 0 / 4087 m",12,176,25,"#203B2C"));
+    tree_array_append(labels,chip("aotai-status","旧入口 · 0 / 5581 m",12,176,25,"#203B2C"));
     tree_array_append(layers,anchor("aotai-title-anchor","topLeft",@{type:"vstack",spacing:4,sub:labels}));
     AutoTree hud=tree_newarr();
     AutoTree maps=tree_newarr();
     tree_array_append(maps,canvas("aotai-minimap-background",map_background(),MAP_SIZE,MAP_SIZE));
     AutoTree minimap=canvas("aotai-minimap",tree_newarr(),MAP_SIZE,MAP_SIZE);
     minimap.accessibilityLabel="小地图 · 北向上";tree_array_append(maps,minimap);
-    tree_array_append(hud,@{type:"zstack",width:MAP_SIZE,height:MAP_SIZE,sub:maps});
+    AutoTree mini=tree_newarr();
+    tree_array_append(mini,@{type:"zstack",width:MAP_SIZE,height:MAP_SIZE,sub:maps});
+    tree_array_append(hud,@{type:"buttonArea",width:MAP_SIZE,height:MAP_SIZE,sub:mini,
+        accessibilityLabel:"打开地图",action:&open_map});
     tree_array_append(hud,chip("aotai-fps","提交 — FPS",12,MAP_SIZE,25,"#243A2C"));
     tree_array_append(layers,anchor("aotai-stats-anchor","topRight",@{type:"vstack",spacing:4,sub:hud}));
     tree_array_append(layers,anchor("aotai-stick-anchor","bottomLeft",move_control()));
@@ -299,6 +478,7 @@ static AutoTree root_nodes(void) {
     tree_array_append(overlay,chip("aotai-message","正在加载鳌太线…",15,370,65,"#20382D"));
     tree_array_append(layers,@{type:"zstack",id:"aotai-overlay",width:INITIAL_W,height:INITIAL_H,sub:overlay});
     tree_array_append(layers,@{type:"zstack",id:"aotai-debug-overlay",width:0,height:0,sub:tree_newarr()});
+    tree_array_append(layers,@{type:"zstack",id:"aotai-world-overlay",width:0,height:0,sub:tree_newarr()});
     AutoTree parts=tree_newarr();
     tree_array_append(parts,@{type:"zstack",id:"aotai-viewport",width:INITIAL_W,height:INITIAL_H,sub:layers});
     AutoTree slots=tree_newarr();
@@ -346,12 +526,13 @@ static void failure(AutoTree root,const char *text) {
     fprintf(stderr,"LONGWANG runtime: %s\n",text);fflush(stderr);
 }
 static void refresh(AutoTree root) {
-    const int rounded=walker.finished ? 4087 : (int)lroundf(walker.progress);
+    const int rounded=walker.finished ? 5581 : (int)lroundf(walker.mark);
     if(last_status!=rounded) {
         char title[96];
-        const char *landmark=walker.finished?"已到达 · 药棚营地":rounded<31?"旧入口":rounded<=67?"浅溪渡口":
-            rounded<=370?"林下上坡":rounded<3520?"湿石林径":rounded<3990?"火烧坡":"药棚营地";
-        snprintf(title,sizeof title,"%s · %d / 4087 m",landmark,rounded);
+        const char *landmark=walker.finished?"已到达 · 2900 营地":rounded<31?"旧入口":rounded<=67?"浅溪渡口":
+            rounded<=370?"林下上坡":rounded<3520?"湿石林径":rounded<3990?"火烧坡":
+            rounded<4160?"药棚营地":rounded<5500?"药棚至 2900 林脊":"2900 营地";
+        snprintf(title,sizeof title,"%s · %d / 5581 m",landmark,rounded);
         ccd_ui_id(root,"aotai-status").text=title;
         last_status=rounded;
     }
@@ -390,7 +571,7 @@ static void tick(AutoTree root,AutoTree sender) {
     }
     Uint64 begun=SDL_GetTicksNS(),dt=begun-last_ns;last_ns=begun;
     if(dt>400000000u){forward=strafe=0;adjust_thumb(root,0,0);}
-    accumulator=debug_open?0.f:fminf(.11f,accumulator+(float)((double)dt/1e9));
+    accumulator=(debug_open||bigmap)?0.f:fminf(.11f,accumulator+(float)((double)dt/1e9));
     for(int i=0;i<7 && accumulator>=1.f/60.f;i++) {
         const int assist=walker.assisted;
         if(look_active)walker.assisted=0;
@@ -431,7 +612,7 @@ static void tick(AutoTree root,AutoTree sender) {
         if(!walker.finished)report("window",&window_meter);
         window_meter=(Meter){0};
     }
-    if(ended-hud_at>=400000000u){hud_at=ended;refresh(root);if(!debug_open)refresh_minimap(root);}
+    if(ended-hud_at>=400000000u){hud_at=ended;refresh(root);if(!debug_open&&!bigmap)refresh_minimap(root);}
 }
 int main(void) {
     started_at=SDL_GetTicksNS();

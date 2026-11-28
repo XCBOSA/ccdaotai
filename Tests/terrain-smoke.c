@@ -3,14 +3,27 @@
 #include <math.h>
 #include <stdio.h>
 
+static void check_batch(const Mesh *mesh, Span span) {
+    assert(span.count && span.count%3==0 && span.first<mesh->index_count
+        && span.count<=mesh->index_count-span.first);
+    uint32_t lo=UINT32_MAX,hi=0;
+    for(unsigned j=span.first;j<span.first+span.count;j++) {
+        assert(mesh->indices[j]<mesh->used);
+        if(mesh->indices[j]<lo)lo=mesh->indices[j];
+        if(mesh->indices[j]>hi)hi=mesh->indices[j];
+    }
+    assert((size_t)(hi-lo+1)*sizeof(Vertex)+(size_t)span.count*4+32<8u*1024u*1024u);
+}
+
 int main(void) {
     Valley valley={0};Walker person;
     assert(valley_load(&valley));
+    assert(mesh_load_plant_library("Assets/plants.lwp"));
     assert(valley.near.w==129 && valley.near.h==417);
     int high=0;
     for(unsigned i=0;i<valley.far.w*valley.far.h;i++)
         if(valley.far.samples[i]>high)high=valley.far.samples[i];
-    assert(high/32.f>1030.f);
+    assert(high/32.f>1030.f && valley.far.w>=321 && valley.far.h>=385);
     assert(valley_at(&valley,370).metre==370);
     float sun[16];valley_sun_map(&valley,sun);
     for(unsigned i=0;i<valley.intro_count;i++) {
@@ -25,20 +38,12 @@ int main(void) {
     assert(ftell(atlas)==(long)SUN_MAP_W*SUN_MAP_H*4);
     fclose(atlas);
     Mesh scene={0};assert(mesh_build(&scene,&valley));
-    assert(scene.near_count==52 && scene.used>400000);
+    assert(scene.near_count==52 && scene.far_count>48 && scene.used>100000);
     assert(scene.index_count%3==0);
     for(unsigned i=0;i<scene.index_count;i++)assert(scene.indices[i]<scene.used);
-    const Span other[]={scene.sky,scene.far,scene.props,scene.water};
-    for(unsigned i=0;i<4+scene.near_count;i++) {
-        const Span s=i<4?other[i]:scene.near[i-4];
-        assert(s.count && s.count%3==0 && s.first<scene.index_count && s.count<=scene.index_count-s.first);
-        uint32_t lo=UINT32_MAX,hi=0;
-        for(unsigned j=s.first;j<s.first+s.count;j++) {
-            if(scene.indices[j]<lo)lo=scene.indices[j];
-            if(scene.indices[j]>hi)hi=scene.indices[j];
-        }
-        assert((size_t)(hi-lo+1)*sizeof(Vertex)+(size_t)s.count*4+32<8u*1024u*1024u);
-    }
+    check_batch(&scene,scene.sky);check_batch(&scene,scene.props);check_batch(&scene,scene.water);
+    for(unsigned i=0;i<scene.near_count;i++)check_batch(&scene,scene.near[i]);
+    for(unsigned i=0;i<scene.far_count;i++)if(scene.far_tiles[i].count)check_batch(&scene,scene.far_tiles[i]);
     printf("CPU mesh: %u vertices, %u triangles, %zu bytes\n",scene.used,scene.index_count/3,
         scene.used*sizeof(Vertex)+scene.index_count*sizeof(uint32_t));
     mesh_free(&scene);
@@ -47,17 +52,40 @@ int main(void) {
         assert(fabsf(valley_height(&valley,64.f,j)-valley_height(&valley,64.001f,j))<.04f);
     }
     walker_reset(&person,&valley);
+    int inside_count=0,outside_count=0;
+    for(int z=-4800;z<1300;z+=55)for(int x=-3800;x<5400;x+=55) {
+        float dist;
+        valley_project_world(&valley,(float)x,(float)z,&dist);
+        if(dist>2800 && dist<2990 && !inside_count) {
+            assert(valley_walkable(&valley,(float)x,(float)z));
+            assert(walker_teleport(&person,&valley,(float)x,(float)z));
+            assert(person.foot.x==x && person.foot.z==z);
+            const float before=person.walked;
+            for(unsigned j=0;j<90;j++)walker_tick(&person,&valley,1,0);
+            assert(person.walked>before+1.8f);
+            inside_count++;
+        }
+        if(dist>3001 && dist<3200 && !outside_count) {
+            assert(!valley_walkable(&valley,(float)x,(float)z));
+            assert(!walker_teleport(&person,&valley,(float)x,(float)z));
+            outside_count++;
+        }
+    }
+    assert(inside_count&&outside_count);
+    assert(!walker_teleport(&person,&valley,INFINITY,0));
+    assert(!walker_teleport(&person,&valley,0,NAN));
+    walker_reset(&person,&valley);
     walker_step(&person,&valley,1,0,1.f/60.f);
     assert(person.walked>.02f);
     person.assisted=1;
     float previous=0;
-    for(int i=0;i<65000 && !person.finished;i++) {
+    for(int i=0;i<245000 && !person.finished;i++) {
         walker_step(&person,&valley,0,0,1.f/60.f);
         assert(person.progress-previous<2.f);
         previous=person.progress;
     }
     if(!person.finished)fprintf(stderr,"Stopped at %.3fm, mark %.3fm, height %.3f\n",person.progress,person.mark,person.foot.y);
-    assert(person.finished && person.walked>3850.f && person.tile_transitions>=112);
+    assert(person.finished && person.walked>5300.f && person.tile_transitions>=145);
     Walker quick,normal;
     walker_reset(&normal,&valley);walker_reset(&quick,&valley);
     assert(normal.speed==1 && normal.third_person);
@@ -71,7 +99,25 @@ int main(void) {
     }
     Mesh extension={0};assert(mesh_extension_ground(&extension,&valley));
     assert(extension.near_count>60 && extension.near_count<TILE_LIMIT && extension.props.count>0);
+    check_batch(&extension,extension.camps[0]);
+    check_batch(&extension,extension.camps[1]);
+    for(unsigned i=0;i<extension.near_count;i++)check_batch(&extension,extension.near[i]);
     mesh_free(&extension);
+    unsigned last=UINT32_MAX;
+    for(int lod=0;lod<4;lod++){
+        Mesh plants={0};
+        assert(mesh_plants(&plants,&valley,0,-7,lod));
+        assert(plants.used && plants.used<last && plants.index_count%3==0);
+        last=plants.used;
+        for(unsigned i=0;i<plants.props.count;i+=72000){
+            Span chunk={.first=plants.props.first+i,.count=plants.props.count-i};
+            if(chunk.count>72000)chunk.count=72000;
+            check_batch(&plants,chunk);
+        }
+        printf("vegetation detail %d: %u vertices\n",lod,plants.used);
+        mesh_free(&plants);
+    }
     valley_free(&valley);
+    mesh_free_plant_library();
     return 0;
 }

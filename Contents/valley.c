@@ -77,19 +77,21 @@ static int load_extension(Valley *v) {
             if(fread(raw,1,20,f)!=20)goto done;
             Waypoint p={f32(raw),f32(raw+4),f32(raw+8),f32(raw+12),f32(raw+16)};
             const float last=v->route[v->route_count-1].metre;
-            if(!inside(&v->far,p.x,p.z)||!isfinite(p.y)||fabsf(p.y)>1023.f||
+            // Extended route elevations can exceed 1023 m above the local datum.
+            // Bound them to the same signed range as the referenced height grid.
+            if(!inside(&v->far,p.x,p.z)||!isfinite(p.y)||fabsf(p.y)>32768.f||
                !isfinite(p.width)||p.width<.25f||p.width>8.f||!isfinite(p.metre)||
-               p.metre<=last||p.metre>TRAIL_CAMP_METRE+.1f||p.metre-last>2.1f)goto done;
+               p.metre<=last||p.metre>TRAIL_END_METRE+.1f||p.metre-last>2.1f)goto done;
             v->route[v->route_count++]=p;
         }
-        if(fabsf(v->route[v->route_count-1].metre-TRAIL_CAMP_METRE)>.1f)goto done;
+        if(fabsf(v->route[v->route_count-1].metre-TRAIL_END_METRE)>.1f)goto done;
         for(unsigned i=0;i<tiles;i++) {
             if(fread(raw,1,sizeof raw,f)!=sizeof raw)goto done;
             TrailTile *t=&v->extension[i];
             t->x=(int32_t)u32(raw);t->z=(int32_t)u32(raw+4);t->mark=f32(raw+8);
             if(t->x< -310||t->x>310||t->z< -310||t->z>310||
                !inside(&v->far,t->x*32.f,t->z*32.f)||!inside(&v->far,t->x*32.f+32,t->z*32.f+32)||
-               !isfinite(t->mark)||t->mark<0||t->mark>TRAIL_CAMP_METRE+.1f)goto done;
+               !isfinite(t->mark)||t->mark<0||t->mark>TRAIL_END_METRE+.1f)goto done;
             if(i) {
                 const TrailTile *prev=t-1;
                 if(prev->z>t->z||(prev->z==t->z&&prev->x>=t->x))goto done;
@@ -131,6 +133,10 @@ int valley_load(Valley *v) {
                 const Waypoint a=v->route[i],b=v->route[i+1];
                 const float dx=b.x-a.x,dz=b.z-a.z,d2=dx*dx+dz*dz;
                 v->segments[i]=(TrailSegment){a.x,a.z,dx,dz,d2>=1e-6f?1.f/d2:0.f};
+                TrailBounds *box=&v->boxes[i/ROUTE_BIN];
+                if(i%ROUTE_BIN==0)*box=(TrailBounds){a.x,a.z,a.x,a.z};
+                box->x0=fminf(box->x0,b.x);box->z0=fminf(box->z0,b.z);
+                box->x1=fmaxf(box->x1,b.x);box->z1=fmaxf(box->z1,b.z);
             }
             return 1;
         }
@@ -159,9 +165,16 @@ const TrailTile *valley_tile(const Valley *v,int x,int z) {
     }
     return NULL;
 }
-int valley_walkable(const Valley *v,float x,float z) {
+int valley_has_detail(const Valley *v,float x,float z) {
     return inside(&v->near,x,z)||
         (inside(&v->far,x,z)&&valley_tile(v,(int)floorf(x/32),(int)floorf(z/32))!=NULL);
+}
+int valley_walkable(const Valley *v,float x,float z) {
+    float distance;
+    if(!inside(&v->far,x,z))return 0;
+    if(valley_has_detail(v,x,z))return 1;
+    valley_project_world(v,x,z,&distance);
+    return distance<=TRAIL_RADIUS;
 }
 float valley_height(const Valley *v,float x,float z) {
     if(inside(&v->near,x,z))return grid_height(&v->near,x,z);
@@ -213,6 +226,34 @@ Waypoint valley_at(const Valley *v,float metre) {
     const Waypoint x=v->route[i],y=v->route[i+1];
     return mix(x,y,clampf((metre-x.metre)/(y.metre-x.metre),0,1));
 }
+CampSite valley_camp(const Valley *v,int high) {
+    const float at=high?TRAIL_END_METRE:TRAIL_CAMP_METRE;
+    const Waypoint p=valley_at(v,at),a=valley_at(v,at-2),b=valley_at(v,at+2);
+    const Vec u=unit(vec(b.x-a.x,0,b.z-a.z)),n=vec(u.z,0,-u.x);
+    const Vec center=plus(vec(p.x,p.y,p.z),n,high?-6:8);
+    Vec water=plus(center,n,high?-12:11);
+    water.y=p.y-.9f;
+    return (CampSite){center,u,n,water,high?14.f:12.f,high?8.f:7.f};
+}
+float valley_camp_shape(CampSite c,float x,float z) {
+    const Vec q=vec(x-c.center.x,0,z-c.center.z);
+    return hypotf(dot(q,c.along)/c.length,dot(q,c.side)/c.width);
+}
+static int landmark_clear(const Valley *v,float x,float z,float mark) {
+    if(mark<25.f) {
+        const Waypoint a=valley_at(v,0),b=valley_at(v,8);
+        const Vec along=unit(vec(b.x-a.x,0,b.z-a.z)),side=vec(-along.z,0,along.x);
+        const Vec d=vec(x-a.x,0,z-a.z);
+        if(fabsf(dot(d,along)-6.2f)<3.5f&&fabsf(dot(d,side)-8.2f)<3.4f)return 0;
+    }
+    if(fabsf(mark-TRAIL_CAMP_METRE)<33.f) {
+        const CampSite c=valley_camp(v,0);
+        const Vec d=vec(x-c.center.x,0,z-c.center.z);
+        const float u=dot(d,c.along),n=dot(d,c.side);
+        if(fabsf(u)<3.57f && (fabsf(n+3.8f)<.58f||fabsf(n-3.2f)<.67f))return 0;
+    }
+    return 1;
+}
 static Waypoint project(const Valley *v,float x,float z,unsigned begin,unsigned last,float *distance) {
     float best=1e20f,amount=0;unsigned closest=begin;
     for(unsigned i=begin;i<last;i++) {
@@ -233,6 +274,21 @@ Waypoint valley_project_near(const Valley *v,float x,float z,float mark,float ra
     const unsigned a=route_segment(v,mark-range),b=route_segment(v,mark+range);
     return project(v,x,z,a,b+1,distance);
 }
+Waypoint valley_project_world(const Valley *v,float x,float z,float *distance) {
+    Waypoint result=v->route[0];
+    float closest=1.e10f;
+    for(unsigned a=0;a+1<v->route_count;a+=ROUTE_BIN) {
+        const TrailBounds *b=&v->boxes[a/ROUTE_BIN];
+        const float dx=x<b->x0?b->x0-x:x>b->x1?x-b->x1:0;
+        const float dz=z<b->z0?b->z0-z:z>b->z1?z-b->z1:0;
+        if(dx*dx+dz*dz>=closest*closest)continue;
+        const unsigned end=(a+ROUTE_BIN<v->route_count)?a+ROUTE_BIN:v->route_count-1;
+        float near;
+        Waypoint p=project(v,x,z,a,end,&near);
+        if(near<closest){closest=near;result=p;}
+    }
+    *distance=closest;return result;
+}
 static void tile(Walker *w) {
     int x=(int)floorf(w->foot.x/TRAIL_TILE),z=(int)floorf(w->foot.z/TRAIL_TILE);
     if (w->visit_count && x==w->tile_x && z==w->tile_z)return;
@@ -248,8 +304,18 @@ void walker_reset(Walker *w,const Valley *v) {
         .heading=atan2f(b.x-a.x,a.z-b.z),.speed=1,.third_person=1};
     tile(w);
 }
+int walker_teleport(Walker *w,const Valley *v,float x,float z) {
+    if(!valley_walkable(v,x,z))return 0;
+    float distance;
+    const Waypoint point=valley_project_world(v,x,z,&distance);
+    if(!landmark_clear(v,x,z,point.metre))return 0;
+    w->foot=vec(x,valley_height(v,x,z),z);w->mark=w->progress=point.metre;
+    w->assisted=w->finished=0;w->pace=w->step_phase=0;
+    const Waypoint target=valley_at(v,fminf(point.metre+9,TRAIL_END_METRE));
+    if(hypotf(target.x-x,target.z-z)>1)w->yaw=w->heading=atan2f(target.x-x,z-target.z);
+    tile(w);return 1;
+}
 void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
-    if(w->finished)return;
     const float end=v->route[v->route_count-1].metre;
     float dx=sinf(w->yaw)*front+cosf(w->yaw)*side;
     float dz=-cosf(w->yaw)*front+sinf(w->yaw)*side;
@@ -262,14 +328,14 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
         float delta=remainderf(aim-w->yaw,6.2831853f);
         w->yaw+=clampf(delta,-dt*1.4f,dt*1.4f);
     }
-    const float speed=4.35f*dt/fmaxf(1,hypotf(dx,dz));
+    const float speed=TRAIL_PACE*dt/fmaxf(1,hypotf(dx,dz));
     const Vec before=w->foot;
     float x=before.x+dx*speed,z=before.z+dz*speed,dist;
     Waypoint p=valley_project_near(v,x,z,w->mark,78.f,&dist);
+    if(dist>95.f && !w->assisted)p=valley_project_world(v,x,z,&dist);
     const float floor=valley_height(v,x,z);
-    // Reject high steps and leaving the authored corridor; no unbuilt land
-    // or bounding-box edge is presented as another playable stretch.
-    if(dist<=26.f && valley_walkable(v,x,z) && floor-before.y<.37f && floor-before.y>-.65f) {
+    if(dist<=TRAIL_RADIUS && inside(&v->far,x,z) && floor-before.y<.37f && floor-before.y>-.65f
+       && landmark_clear(v,x,z,p.metre)) {
         w->foot=vec(x,floor,z);w->mark=p.metre;
         const float moved=hypotf(x-before.x,z-before.z);
         w->walked+=moved;
@@ -282,7 +348,7 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
         w->pace*=fmaxf(0,1-dt*12);
         p=valley_project_near(v,w->foot.x,w->foot.z,w->mark,78.f,&dist);
     }
-    w->step_phase=fmodf(w->step_phase+w->pace*dt*3.1f,6.2831853f);
+    w->step_phase=fmodf(w->step_phase+w->pace*dt*(6.2831853f/1.42f),6.2831853f);
     // Near a winding route, never jump checkpoints from a single point sample.
     if (p.metre>w->progress && p.metre-w->progress<22.f && dist<11.f)w->progress=p.metre;
     if(!w->finished && p.metre>=end-.75f && w->progress>=end-.75f && dist<=6.f) {
@@ -294,5 +360,5 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
 }
 void walker_tick(Walker *w,const Valley *v,float front,float side) {
     const unsigned steps=w->speed<1?1:w->speed>20?20:w->speed;
-    for(unsigned i=0;i<steps && !w->finished;i++)walker_step(w,v,front,side,1.f/60.f);
+    for(unsigned i=0;i<steps;i++)walker_step(w,v,front,side,1.f/60.f);
 }

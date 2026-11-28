@@ -80,26 +80,6 @@ vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(
         o.world=c.forwardDir.xyz+c.rightScale.xyz*v.at.x*c.rightScale.w
             +c.upScale.xyz*v.at.y*c.upScale.w;
     } else {
-        if(role==9.0) {
-            float3 local=v.at;
-            float side=local.x>=0.0?1.0:-1.0;
-            float phase=sin(c.pose.z)*c.pose.w*side;
-            float legWeight=1.0-smoothstep(0.74,0.96,local.y);
-            float armWeight=smoothstep(0.19,0.29,abs(local.x))*smoothstep(0.73,0.94,local.y);
-            float spin=phase*(legWeight-0.63*armWeight);
-            float hinge=mix(0.89,1.40,armWeight);
-            float sy=sin(spin);
-            float cy=cos(spin);
-            float2 limb=float2(local.y-hinge,local.z);
-            local.y=hinge+limb.x*cy-limb.y*sy;
-            local.z=limb.x*sy+limb.y*cy;
-            float2 normal=o.normal.yz;
-            o.normal.yz=float2(normal.x*cy-normal.y*sy,normal.x*sy+normal.y*cy);
-            float co=c.pose.x;
-            float si=c.pose.y;
-            o.world=c.actor.xyz+float3(local.x*co-local.z*si,local.y,local.x*si+local.z*co);
-            o.normal=float3(o.normal.x*co-o.normal.z*si,o.normal.y,o.normal.x*si+o.normal.z*co);
-        }
         if(role>3.5 && role<4.5) {
             float a=v.at.x*2.6+v.at.z*1.14+c.eyeTime.w*2.9;
             float b=v.at.z*3.7-v.at.x*0.8+c.eyeTime.w*1.9;
@@ -108,6 +88,48 @@ vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(
         o.pos=c.matrix*float4(o.world,1.0);
     }
     return o;
+}
+struct HikerVarying {
+    float4 pos [[position]];
+    float2 uv;
+    float3 normal;
+};
+float2 hikerTexel(float index) {
+    float row=floor(index/1024.0);
+    return float2((index-row*1024.0+0.5)/1024.0,(row+0.5)/2048.0);
+}
+float3 hikerPosition(float4 a,float4 b) {
+    float3 low=floor(float3(a.x,a.z,b.x)*255.0+0.5);
+    float3 high=floor(float3(a.y,a.w,b.y)*255.0+0.5);
+    return (low+256.0*high-65536.0*step(float3(128.0),high))/4096.0;
+}
+vertex HikerVarying hikerVertex(Input v [[stage_in]],constant CameraData &c [[buffer(0)]],
+    texture2d<float> frames [[texture(0)]],sampler poseSampler [[sampler(0)]]) {
+    HikerVarying o;
+    float frameA=2.0*(c.actor.w*c.forwardDir.w+v.at.x);
+    float frameB=2.0*(c.actor.w*c.pose.w+v.at.x);
+    float4 a0=frames.sample(poseSampler,hikerTexel(frameA),level(0));
+    float4 a1=frames.sample(poseSampler,hikerTexel(frameA+1.0),level(0));
+    float4 b0=frames.sample(poseSampler,hikerTexel(frameB),level(0));
+    float4 b1=frames.sample(poseSampler,hikerTexel(frameB+1.0),level(0));
+    float3 p=mix(hikerPosition(a0,a1),hikerPosition(b0,b1),c.pose.z);
+    float3 raw=mix(normalFromOct(a1.zw*2.0-1.0),normalFromOct(b1.zw*2.0-1.0),c.pose.z);
+    float co=c.pose.x;
+    float si=c.pose.y;
+    float3 world=c.actor.xyz+float3(p.x*co-p.z*si,p.y,p.x*si+p.z*co);
+    o.normal=float3(raw.x*co-raw.z*si,raw.y,raw.x*si+raw.z*co);
+    o.uv=v.oct;
+    o.pos=c.matrix*float4(world,1.0);
+    return o;
+}
+fragment float4 hikerFragment(HikerVarying o [[stage_in]],texture2d<float> albedo [[texture(0)]],
+    sampler paintSampler [[sampler(0)]]) {
+    float4 paint=albedo.sample(paintSampler,o.uv);
+    if(paint.a<0.5){discard_fragment();}
+    float3 n=normalize(o.normal);
+    float3 sun=normalize(float3(-0.51,0.56,-0.64));
+    float lit=0.60+0.20*saturate(n.y)+0.36*saturate(dot(n,sun));
+    return float4(paint.rgb*float3(0.98,0.99,1.0)*lit,1.0);
 }
 fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[buffer(0)]],
     constant ShadowData &lightInfo [[buffer(1)]],
@@ -216,20 +238,26 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float edge=max(abs(lightUV.x-0.5),abs(lightUV.y-0.5));
     if(edge<0.498 && litPoint.z>0.005 && litPoint.z<0.995 && role<8.0 && role!=4.0) {
         float2 px=lightInfo.texel.xy;
-        float2 cell=lightUV/px-0.5;
-        float2 weight=fract(cell);
-        float2 corner=(floor(cell)+0.5)*px;
         float bias=mix(0.00036,0.00165,1.0-saturate(abs(dot(n,sun))));
         float at=litPoint.z-bias;
         // The landscape and its sun are static. Compare against the exact
         // mesh baked offline, without drawing the entire forest twice.
         float2 decode=float2(256.0,1.0)/257.0;
-        float d0=dot(occluders.sample(shadeSampler,corner).rg,decode);
-        float d1=dot(occluders.sample(shadeSampler,corner+float2(px.x,0.0)).rg,decode);
-        float d2=dot(occluders.sample(shadeSampler,corner+float2(0.0,px.y)).rg,decode);
-        float d3=dot(occluders.sample(shadeSampler,corner+px).rg,decode);
-        float occlusion=mix(mix(step(at,d0),step(at,d1),weight.x),
-            mix(step(at,d2),step(at,d3),weight.x),weight.y);
+        float occlusion=1.0;
+        if(dist<27.0 && role<3.0) {
+            float2 cell=lightUV/px-0.5;
+            float2 weight=fract(cell);
+            float2 corner=(floor(cell)+0.5)*px;
+            float d0=dot(occluders.sample(shadeSampler,corner).rg,decode);
+            float d1=dot(occluders.sample(shadeSampler,corner+float2(px.x,0.0)).rg,decode);
+            float d2=dot(occluders.sample(shadeSampler,corner+float2(0.0,px.y)).rg,decode);
+            float d3=dot(occluders.sample(shadeSampler,corner+px).rg,decode);
+            occlusion=mix(mix(step(at,d0),step(at,d1),weight.x),
+                mix(step(at,d2),step(at,d3),weight.x),weight.y);
+        } else {
+            float d=dot(occluders.sample(shadeSampler,lightUV).rg,decode);
+            occlusion=smoothstep(at-0.0011,at+0.0011,d);
+        }
         shade=mix(1.0,occlusion,1.0-smoothstep(0.435,0.497,edge));
     }
     float3 direct=float3(1.0,0.888,0.72)*nl*0.59*shade;

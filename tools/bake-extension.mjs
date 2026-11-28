@@ -12,7 +12,7 @@ const introRoute=fs.readFileSync(new URL('valley-path.txt',assets),'utf8');
 const metadata=JSON.parse(fs.readFileSync(new URL('valley-provenance.json',assets)));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 if(raw.sourceSha256!==metadata.upstreamTrackSha256||sha(intro)!==metadata.runtime.near)throw Error('Intro data does not match the published route');
-const START=3955.92,END=8042.76, INTRO_END=370;
+const START=3955.92,YAOPENG=8042.76,END=9536.52, INTRO_END=370;
 const origin={x:-19912,y:1850,z:7584};
 const samples=raw.route.filter(p=>p[4]>=START+INTRO_END-160&&p[4]<=END+120)
     .map(([x,y,z,width,s])=>({x:x-origin.x,y:y-origin.y,z:z-origin.z,width,s:s-START}));
@@ -56,7 +56,7 @@ function dem(x,z) {
     const read=(i,j)=>g.b.readUInt16LE(40+2*(j*g.w+i))*g.scale+g.base-origin.y;
     return lerp(lerp(read(i,j),read(i+1,j),u-i),lerp(read(i,j+1),read(i+1,j+1),u-i),v-j);
 }
-const far={x:-2048,z:-4096,w:193,h:193,step:32};
+const far={x:-4096,z:-8192,w:321,h:385,step:32};
 const q5=y=>{const q=Math.round(y*32);if(!Number.isInteger(q)||q<-1048576||q>1048576)throw Error('Q5 elevation overflow: '+y);return q;};
 const coarse=Buffer.alloc(32+4*far.w*far.h);
 coarse.write('LWG2');coarse.writeUInt16LE(far.w,4);coarse.writeUInt16LE(far.h,6);
@@ -104,8 +104,16 @@ for(const p of route) {
     }
 }
 const built=[...required.values()].sort((a,b)=>a.z-b.z||a.x-b.x);
-if(!built.length||built.length>900||route.length>2400)throw Error('Route is outside asset bounds');
+if(!built.length||built.length>1000||route.length>3200)throw Error('Route is outside asset bounds');
 const noise=(x,z)=>Math.sin(x*.24+z*.18)*.24+Math.sin(x*.79-z*.31)*.09;
+function makeCamp(absolute,side,length,width) {
+    const s=absolute-START,p=at(s),a=at(s-2),b=at(Math.min(END-START,s+2));
+    const d=Math.hypot(b.x-a.x,b.z-a.z),ux=(b.x-a.x)/d,uz=(b.z-a.z)/d;
+    const nx=uz,nz=-ux;
+    const x=p.x+nx*side*(side===1?8:6),z=p.z+nz*side*(side===1?8:6);
+    return {...p,s,x,z,ux,uz,nx,nz,length,width,waterX:x+nx*side*(width+4),waterZ:z+nz*side*(width+4)};
+}
+const camps=[makeCamp(YAOPENG,1,12,7),makeCamp(END,-1,14,8)];
 function fine(x,z) {
     if(touchesIntro(x,z))return introSample(x,z);
     const tx=Math.floor(x/32),tz=Math.floor(z/32);
@@ -114,12 +122,20 @@ function fine(x,z) {
             required.has(key(a,b))||touchesIntro(a*32+16,b*32+16)))))return coarsePlane(x,z);
     const d=project(x,z,coarseCells.get(key(tx,tz)));
     const ground=dem(x,z)+noise(x,z);
+    if(!Number.isFinite(d.d))return ground;
     const trail=1-smooth(d.width*.5,d.width+12,d.d);
     const after=1-smooth(END-START+5,END-START+24,d.s);
     let y=lerp(ground,d.y+noise(x*1.6,z*1.5)*.19,trail*after);
-    const camp=at(END-START);
-    const clearing=1-smooth(4,15,Math.hypot(x-camp.x,z-camp.z));
-    y=lerp(y,camp.y+(y-camp.y)*.40,clearing*.54);
+    const away=smooth(d.width*.60,d.width+2,d.d);
+    for(const camp of camps) {
+        const u=(x-camp.x)*camp.ux+(z-camp.z)*camp.uz;
+        const v=(x-camp.x)*camp.nx+(z-camp.z)*camp.nz;
+        const clearing=1-smooth(.90,2.6,Math.hypot(u/camp.length,v/camp.width));
+        const base=camp.y+u*(camp.s>5000?.12:.055)+v*.035+noise(x,z)*.23;
+        y=lerp(y,base,clearing*away);
+        const water=Math.hypot(x-camp.waterX,z-camp.waterZ);
+        y=lerp(y,camp.y-1.13+Math.max(0,water-.9)*.11,(1-smooth(1.2,4.8,water))*away);
+    }
     return y;
 }
 const payload=Buffer.alloc(16+20*route.length+built.length*(12+4*33*33));
