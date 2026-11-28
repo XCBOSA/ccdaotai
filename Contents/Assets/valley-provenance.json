@@ -1,0 +1,16 @@
+{
+  "upstreamTrackSha256": "cf6009c15bcb0042ff99220defa9cecbe2ea39c516325b130121db63022734bd",
+  "demSource": {
+    "name": "Copernicus DEM GLO-30 Public 2021",
+    "sha256": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
+    "license": "https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM",
+    "notice": "© DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH 2014–2018. Modified Copernicus DEM data."
+  },
+  "sampleMetres": 30,
+  "modifiedTerrain": true,
+  "runtime": {
+    "near": "818368361cc26d43394b4ef0a63df41bd24819b3b28a4ab7f189583403458576",
+    "ridges": "04bf00e050a67664c40a53d2d6885920ddba4ebfebba073dd282db66233e9c97"
+  },
+  "crop": "Longwang Valley / old trailhead, ford, first wooded rise"
+}
