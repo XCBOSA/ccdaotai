@@ -1,3 +1,5 @@
 .DS_Store
 .ccdbuild/
 *.xcresult
+Contents/.aotai-progress
+Contents/.aotai-progress.tmp.*

@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+const TrailLandmark valley_landmarks[]={AOTAI_UPPER_LANDMARKS};
+const unsigned valley_landmark_count=sizeof valley_landmarks/sizeof *valley_landmarks;
+
 float clampf(float v,float a,float b) { return fmaxf(a,fminf(v,b)); }
 Vec vec(float x,float y,float z) { return (Vec){x,y,z}; }
 Vec plus(Vec a,Vec b,float s) { return vec(a.x+b.x*s,a.y+b.y*s,a.z+b.z*s); }
@@ -23,8 +26,8 @@ static int load_height(const char *name,Height *grid) {
     Height g={.x=(int32_t)u32(h+8),.z=(int32_t)u32(h+12),.w=u16(h+4),.h=u16(h+6),
         .step=f32(h+16),.base=f32(h+20)};
     unsigned cells=g.w*g.h;
-    if (g.w<2 || g.h<2 || g.w>513 || g.h>513 || (g.w-1)%32 || (g.h-1)%32 ||
-        cells!=u32(h+24) || u32(h+28) || fabs((double)g.x)>10000 || fabs((double)g.z)>10000 ||
+    if (g.w<2 || g.h<2 || g.w>(wide?2049:513) || g.h>(wide?1025:513) || (g.w-1)%32 || (g.h-1)%32 ||
+        cells!=u32(h+24) || u32(h+28) || fabs((double)g.x)>65536 || fabs((double)g.z)>65536 ||
         !isfinite(g.base) || g.base<0 || g.base>9000 || g.step!=(wide?32.f:1.f)) {
         fclose(f);return 0;
     }
@@ -81,17 +84,17 @@ static int load_extension(Valley *v) {
             // Bound them to the same signed range as the referenced height grid.
             if(!inside(&v->far,p.x,p.z)||!isfinite(p.y)||fabsf(p.y)>32768.f||
                !isfinite(p.width)||p.width<.25f||p.width>8.f||!isfinite(p.metre)||
-               p.metre<=last||p.metre>TRAIL_END_METRE+.1f||p.metre-last>2.1f)goto done;
+               p.metre<=last||p.metre>TRAIL_2900_METRE+.1f||p.metre-last>2.1f)goto done;
             v->route[v->route_count++]=p;
         }
-        if(fabsf(v->route[v->route_count-1].metre-TRAIL_END_METRE)>.1f)goto done;
+        if(fabsf(v->route[v->route_count-1].metre-TRAIL_2900_METRE)>.1f)goto done;
         for(unsigned i=0;i<tiles;i++) {
             if(fread(raw,1,sizeof raw,f)!=sizeof raw)goto done;
             TrailTile *t=&v->extension[i];
             t->x=(int32_t)u32(raw);t->z=(int32_t)u32(raw+4);t->mark=f32(raw+8);
             if(t->x< -310||t->x>310||t->z< -310||t->z>310||
                !inside(&v->far,t->x*32.f,t->z*32.f)||!inside(&v->far,t->x*32.f+32,t->z*32.f+32)||
-               !isfinite(t->mark)||t->mark<0||t->mark>TRAIL_END_METRE+.1f)goto done;
+               !isfinite(t->mark)||t->mark<0||t->mark>TRAIL_2900_METRE+.1f)goto done;
             if(i) {
                 const TrailTile *prev=t-1;
                 if(prev->z>t->z||(prev->z==t->z&&prev->x>=t->x))goto done;
@@ -107,13 +110,106 @@ static int load_extension(Valley *v) {
 done:
     fclose(f);return ok;
 }
+static int load_upper(Valley *v) {
+    FILE *f=fopen("Assets/aotai-upper.lwa","rb");
+    if(!f)return 0;
+    unsigned char header[16],raw[12+2*17*17];
+    int ok=0;
+    if(fread(header,1,sizeof header,f)!=sizeof header||memcmp(header,"LWA2",4)||u32(header+12))goto done;
+    {
+    const unsigned points=u32(header+4),tiles=u32(header+8);
+    if(!points||points>WAYPOINT_LIMIT-v->route_count||!tiles||tiles>UPPER_TILE_LIMIT)goto done;
+    for(unsigned i=0;i<points;i++){
+        if(fread(raw,1,20,f)!=20)goto done;
+        const Waypoint p={f32(raw),f32(raw+4),f32(raw+8),f32(raw+12),f32(raw+16)};
+        const Waypoint before=v->route[v->route_count-1];
+        if(!inside(&v->far,p.x,p.z)||!isfinite(p.y)||fabsf(p.y)>2048||
+           !isfinite(p.width)||p.width<.25f||p.width>8.f||!isfinite(p.metre)||
+           p.metre<=before.metre||p.metre-before.metre>4.1f||p.metre>TRAIL_END_METRE+.02f||
+           hypotf(before.x-p.x,before.z-p.z)>4.5f)goto done;
+        v->route[v->route_count++]=p;
+    }
+    if(fabsf(v->route[v->route_count-1].metre-TRAIL_END_METRE)>.02f)goto done;
+    v->upper=(UpperTile *)malloc(tiles*sizeof *v->upper);
+    if(!v->upper)goto done;
+    for(unsigned i=0;i<tiles;i++){
+        if(fread(raw,1,sizeof raw,f)!=sizeof raw)goto done;
+        UpperTile *t=&v->upper[i];
+        t->x=(int16_t)u16(raw);t->z=(int16_t)u16(raw+2);t->mark=f32(raw+4);
+        if(!inside(&v->far,t->x*32.f,t->z*32.f)||
+           !inside(&v->far,t->x*32.f+32,t->z*32.f+32)||
+           !isfinite(t->mark)||t->mark<TRAIL_2900_METRE-1.f||t->mark>TRAIL_END_METRE+.02f)goto done;
+        if(i&&(t[-1].z>t->z||(t[-1].z==t->z&&t[-1].x>=t->x)))goto done;
+        t->forest=raw[8];t->shrub=raw[9];t->grass=raw[10];t->talus=raw[11];
+        for(unsigned j=0;j<17*17;j++)t->heights[j]=(int16_t)u16(raw+12+2*j);
+        const int rx=(t->x*32-v->far.x)/REGION_SIZE,rz=(t->z*32-v->far.z)/REGION_SIZE;
+        if(rx<0||rx>=64||rz<0||rz>=32)goto done;
+        v->upper_regions[rz*64+rx]=1;
+    }
+    v->upper_count=tiles;
+    ok=fgetc(f)==EOF&&!ferror(f);
+    }
+done:
+    fclose(f);return ok;
+}
+static int load_sites(Valley *v) {
+    FILE *f=fopen("Assets/aotai-landmarks.lsm","rb");
+    if(!f)return 0;
+    unsigned char raw[32];
+    int ok=0;
+    if(fread(raw,1,16,f)!=16||memcmp(raw,"LSM1",4)||u32(raw+8)||u32(raw+12))goto done;
+    {
+    const unsigned count=u32(raw+4);
+    if(!count||count>SITE_PART_LIMIT)goto done;
+    size_t offset=16+32*count;
+    for(unsigned i=0;i<count;i++){
+        if(fread(raw,1,32,f)!=32)goto done;
+        SitePart p={.origin={f32(raw+16),f32(raw+20),f32(raw+24)},.radius=f32(raw+28),
+            .vertices=u32(raw),.indices=u32(raw+4),.offset=u32(raw+8),.water=u32(raw+12)};
+        if(!p.vertices||p.vertices>35003||!p.indices||p.indices>99000||p.indices%3||
+           p.offset!=offset||p.water>1||!isfinite(p.radius)||p.radius<1.f||p.radius>1450.f||
+           !inside(&v->far,p.origin.x,p.origin.z)||!isfinite(p.origin.y)||fabsf(p.origin.y)>3000.f)goto done;
+        offset+=p.vertices*12u+p.indices*2u;
+        if(offset>90u*1024u*1024u)goto done;
+        v->site_parts[i]=p;
+    }
+    if(fseek(f,0,SEEK_END)||ftell(f)!=(long)offset)goto done;
+    v->site_count=count;ok=1;
+    }
+done:
+    fclose(f);return ok;
+}
+static int load_collision(Valley *v) {
+    FILE *f=fopen("Assets/aotai-collision.lwc","rb");
+    if(!f)return 0;
+    unsigned char raw[516];int ok=0;
+    if(fread(raw,1,16,f)!=16||memcmp(raw,"LWC1",4)||u32(raw+8)||u32(raw+12))goto done;
+    {
+        const unsigned count=u32(raw+4);
+        if(!count||count>COLLISION_TILE_LIMIT)goto done;
+        v->collision=(CollisionTile *)malloc(count*sizeof *v->collision);
+        if(!v->collision)goto done;
+        for(unsigned i=0;i<count;i++){
+            if(fread(raw,1,sizeof raw,f)!=sizeof raw)goto done;
+            CollisionTile *t=&v->collision[i];
+            t->x=(int16_t)u16(raw);t->z=(int16_t)u16(raw+2);
+            if(!inside(&v->far,t->x*8.f,t->z*8.f)||
+               (i&&(t[-1].z>t->z||(t[-1].z==t->z&&t[-1].x>=t->x))))goto done;
+            for(unsigned j=0;j<256;j++)t->heights[j]=(int16_t)u16(raw+4+2*j);
+        }
+        v->collision_count=count;ok=fgetc(f)==EOF&&!ferror(f);
+    }
+done:
+    fclose(f);return ok;
+}
 int valley_load(Valley *v) {
     FILE *f=NULL;
     char header[80],extra;
     int ok=0;
     if (!load_height("Assets/valley-near.lwg",&v->near) ||
-        !load_height("Assets/route-ridges.lwg",&v->far) ||
+        !load_height("Assets/aotai-wide.lwg",&v->far) ||
         v->near.step!=1.f || v->far.step!=32.f ||
+        v->far.x%REGION_SIZE || v->far.z%REGION_SIZE ||
         !inside(&v->far,v->near.x,v->near.z) ||
         !inside(&v->far,v->near.x+v->near.w-1,v->near.z+v->near.h-1) ||
         (v->near.w-1)*(v->near.h-1)/1024>TILE_LIMIT) goto fail;
@@ -128,7 +224,7 @@ int valley_load(Valley *v) {
     fclose(f);
     if(ok) {
         v->intro_count=v->route_count;
-        if(load_extension(v)) {
+        if(load_extension(v)&&load_upper(v)&&load_sites(v)&&load_collision(v)) {
             for(unsigned i=0;i+1<v->route_count;i++) {
                 const Waypoint a=v->route[i],b=v->route[i+1];
                 const float dx=b.x-a.x,dz=b.z-a.z,d2=dx*dx+dz*dz;
@@ -145,7 +241,8 @@ fail:
     valley_free(v);return 0;
 }
 void valley_free(Valley *v) {
-    free(v->near.samples);free(v->far.samples);free(v->extension);memset(v,0,sizeof *v);
+    free(v->near.samples);free(v->far.samples);free(v->extension);free(v->upper);free(v->collision);
+    memset(v,0,sizeof *v);
 }
 static float grid_height(const Height *g,float x,float z) {
     float u=clampf((x-g->x)/g->step,0,(float)g->w-1),v=clampf((z-g->z)/g->step,0,(float)g->h-1);
@@ -165,9 +262,27 @@ const TrailTile *valley_tile(const Valley *v,int x,int z) {
     }
     return NULL;
 }
-int valley_has_detail(const Valley *v,float x,float z) {
+const UpperTile *valley_upper_tile(const Valley *v,int x,int z) {
+    unsigned lo=0,hi=v->upper_count;
+    while(lo<hi){
+        const unsigned i=lo+(hi-lo)/2;
+        const UpperTile *t=&v->upper[i];
+        if(t->x==x&&t->z==z)return t;
+        if(t->z<z||(t->z==z&&t->x<x))lo=i+1;else hi=i;
+    }
+    return NULL;
+}
+int valley_has_upper_region(const Valley *v,int rx,int rz) {
+    rx-=v->far.x/REGION_SIZE;rz-=v->far.z/REGION_SIZE;
+    return rx>=0&&rx<64&&rz>=0&&rz<32&&v->upper_regions[rz*64+rx];
+}
+int valley_has_lower_detail(const Valley *v,float x,float z) {
     return inside(&v->near,x,z)||
         (inside(&v->far,x,z)&&valley_tile(v,(int)floorf(x/32),(int)floorf(z/32))!=NULL);
+}
+int valley_has_detail(const Valley *v,float x,float z) {
+    return valley_has_lower_detail(v,x,z)||(inside(&v->far,x,z)&&
+        valley_upper_tile(v,(int)floorf(x/32),(int)floorf(z/32))!=NULL);
 }
 int valley_walkable(const Valley *v,float x,float z) {
     float distance;
@@ -184,8 +299,54 @@ float valley_height(const Valley *v,float x,float z) {
             const Height fine={t->x*32,t->z*32,33,33,1,v->near.base,(int32_t *)t->heights};
             return grid_height(&fine,x,z);
         }
+        const UpperTile *tile=valley_upper_tile(v,(int)floorf(x/32),(int)floorf(z/32));
+        if(tile){
+            const float a=clampf((x-tile->x*32.f)*.5f,0,16),b=clampf((z-tile->z*32.f)*.5f,0,16);
+            const unsigned i=(unsigned)fminf(a,15),j=(unsigned)fminf(b,15);
+            const int16_t *p=tile->heights+j*17+i;
+            const float u=a-i,w=b-j;
+            return (u+w<=1?p[0]+(p[1]-p[0])*u+(p[17]-p[0])*w:
+                p[18]+(p[17]-p[18])*(1-u)+(p[1]-p[18])*(1-w))/16.f;
+        }
     }
     return grid_height(&v->far,x,z);
+}
+float valley_far_height(const Valley *v,float x,float z) {return grid_height(&v->far,x,z);}
+float valley_surface(const Valley *v,float x,float z) {
+    const float base=valley_height(v,x,z);
+    if(!inside(&v->far,x,z))return base;
+    const int tx=(int)floorf(x/8.f),tz=(int)floorf(z/8.f);
+    unsigned lo=0,hi=v->collision_count;
+    while(lo<hi){
+        const unsigned i=lo+(hi-lo)/2;
+        const CollisionTile *t=&v->collision[i];
+        if(t->x==tx&&t->z==tz){
+            const unsigned j=(unsigned)clampf((x-tx*8.f)*2.f,0,15);
+            const unsigned k=(unsigned)clampf((z-tz*8.f)*2.f,0,15);
+            return fmaxf(base,t->heights[k*16+j]/16.f);
+        }
+        if(t->z<tz||(t->z==tz&&t->x<tx))lo=i+1;else hi=i;
+    }
+    return base;
+}
+static const float daye_shore[][2]={AOTAI_DAYEHAI_SHORE};
+static const float erye_shore[][2]={AOTAI_ERYEHAI_SHORE};
+static int in_shore(const float (*shore)[2],unsigned count,float x,float z) {
+    int inside=0;
+    for(unsigned i=0,j=count-1;i<count;j=i++){
+        const float *a=shore[i],*b=shore[j];
+        if((a[1]>z)!=(b[1]>z)&&x<(b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0])
+            inside=!inside;
+    }
+    return inside;
+}
+static int too_deep(const Valley *v,float x,float z,float floor) {
+    (void)v;
+    if(fabsf(x-34646.f)<158.f&&fabsf(z+6451.35f)<158.f&&floor<1744.6f)
+        return in_shore(daye_shore,sizeof daye_shore/sizeof *daye_shore,x,z);
+    if(fabsf(x-34765.8f)<118.f&&fabsf(z+6962.f)<118.f&&floor<1799.6f)
+        return in_shore(erye_shore,sizeof erye_shore/sizeof *erye_shore,x,z);
+    return 0;
 }
 void valley_sun_map(const Valley *v,float matrix[16]) {
     // Align the long atlas axis with the trail in the light plane so its
@@ -227,8 +388,8 @@ Waypoint valley_at(const Valley *v,float metre) {
     return mix(x,y,clampf((metre-x.metre)/(y.metre-x.metre),0,1));
 }
 CampSite valley_camp(const Valley *v,int high) {
-    const float at=high?TRAIL_END_METRE:TRAIL_CAMP_METRE;
-    const Waypoint p=valley_at(v,at),a=valley_at(v,at-2),b=valley_at(v,at+2);
+    const float at=high?TRAIL_2900_METRE:TRAIL_CAMP_METRE;
+    const Waypoint p=valley_at(v,at),a=valley_at(v,at-2),b=valley_at(v,high?at:at+2);
     const Vec u=unit(vec(b.x-a.x,0,b.z-a.z)),n=vec(u.z,0,-u.x);
     const Vec center=plus(vec(p.x,p.y,p.z),n,high?-6:8);
     Vec water=plus(center,n,high?-12:11);
@@ -308,23 +469,109 @@ int walker_teleport(Walker *w,const Valley *v,float x,float z) {
     if(!valley_walkable(v,x,z))return 0;
     float distance;
     const Waypoint point=valley_project_world(v,x,z,&distance);
-    if(!landmark_clear(v,x,z,point.metre))return 0;
-    w->foot=vec(x,valley_height(v,x,z),z);w->mark=w->progress=point.metre;
-    w->assisted=w->finished=0;w->pace=w->step_phase=0;
+    const float floor=valley_height(v,x,z);
+    if(!landmark_clear(v,x,z,point.metre)||too_deep(v,x,z,floor)||valley_surface(v,x,z)>floor+.32f)
+        return 0;
+    w->foot=vec(x,floor,z);w->mark=w->progress=point.metre;
+    w->assisted=w->finished=w->detouring=0;w->pace=w->step_phase=0;
+    w->detour_retry=0;
     const Waypoint target=valley_at(v,fminf(point.metre+9,TRAIL_END_METRE));
     if(hypotf(target.x-x,target.z-z)>1)w->yaw=w->heading=atan2f(target.x-x,z-target.z);
     tile(w);return 1;
 }
+int walker_restore(Walker *w,const Valley *v,float x,float z,float mark,float progress,int finished) {
+    const float end=v->route[v->route_count-1].metre;
+    if(!isfinite(mark)||!isfinite(progress)||mark<0.f||mark>end||progress<0.f||progress>end||
+       !valley_walkable(v,x,z))return 0;
+    float off;
+    const Waypoint point=valley_project_near(v,x,z,mark,78.f,&off);
+    const float surface=valley_surface(v,x,z);
+    // A route up several step-sized slabs can end well above the DEM;
+    // restore the actual support surface rather than rejecting the pose.
+    if(off>TRAIL_RADIUS||fabsf(point.metre-mark)>12.f||
+       !isfinite(surface)||!landmark_clear(v,x,z,point.metre)||too_deep(v,x,z,surface))return 0;
+    *w=(Walker){.foot=vec(x,surface,z),.mark=point.metre,.progress=progress,
+       .speed=1,.third_person=1,.finished=finished&&progress>=end-.75f};
+    tile(w);return 1;
+}
+static int can_step(const Valley *v,Vec from,Vec to,float mark,int on_trail) {
+    const float rise=on_trail?.57f:.37f,drop=on_trail?.78f:.65f;
+    return inside(&v->far,to.x,to.z)&&to.y-from.y<rise&&to.y-from.y> -drop&&
+        landmark_clear(v,to.x,to.z,mark)&&!too_deep(v,to.x,to.z,to.y);
+}
+static int detour_edge(const Valley *v,Vec a,Vec b,float mark) {
+    // A diagonal can graze a corner of a half-metre solid cell. Sample
+    // intermediate positions at the same stride as the walker.
+    const unsigned count=(unsigned)ceilf(hypotf(a.x-b.x,a.z-b.z)/.025f);
+    Vec last=a;
+    for(unsigned i=1;i<=count;i++){
+        const float t=i/(float)count,x=a.x+(b.x-a.x)*t,z=a.z+(b.z-a.z)*t;
+        const Vec next=vec(x,i==count?b.y:valley_surface(v,x,z),z);
+        if(!can_step(v,last,next,mark,1))return 0;
+        last=next;
+    }
+    return 1;
+}
+static int plan_detour(Walker *w,const Valley *v) {
+    // Search real support surfaces, not a teleport or a collision bypass.
+    // A bounded patch is enough for a single scree step on the source trail.
+    enum { SIDE=19, MID=9, COUNT=SIDE*SIDE, HOME=MID*SIDE+MID };
+    const float step=.36f;
+    Vec cells[COUNT];int16_t first[COUNT];uint16_t queue[COUNT];
+    for(int j=0;j<SIDE;j++)for(int i=0;i<SIDE;i++){
+        const unsigned k=j*SIDE+i;
+        const float x=w->foot.x+(i-MID)*step,z=w->foot.z+(j-MID)*step;
+        cells[k]=vec(x,valley_surface(v,x,z),z);first[k]=-1;
+    }
+    cells[HOME]=w->foot;first[HOME]=HOME;queue[0]=HOME;
+    unsigned begin=0,end=1;
+    float best=.60f;int target=-1;
+    while(begin<end){
+        const unsigned k=queue[begin++];
+        const int gx=(int)(k%SIDE),gz=(int)(k/SIDE);
+        const Vec a=cells[k];
+        for(int j=gz-1;j<=gz+1;j++)for(int i=gx-1;i<=gx+1;i++){
+            if(i<0||j<0||i>=SIDE||j>=SIDE)continue;
+            const int q=j*SIDE+i;
+            if(first[q]>=0)continue;
+            const Vec b=cells[q];
+            if(!detour_edge(v,a,b,w->mark))continue;
+            first[q]=k==HOME?(int16_t)q:first[k];queue[end++]=(uint16_t)q;
+            float dist;
+            const Waypoint route=valley_project_near(v,b.x,b.z,w->mark,10.f,&dist);
+            const float score=route.metre-w->mark-dist*.85f;
+            if(dist<3.4f&&score>best){best=score;target=q;}
+        }
+    }
+    if(target<0)return 0;
+    w->detour=cells[first[target]];w->detouring=1;
+    return 1;
+}
 void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
     const float end=v->route[v->route_count-1].metre;
-    float dx=sinf(w->yaw)*front+cosf(w->yaw)*side;
-    float dz=-cosf(w->yaw)*front+sinf(w->yaw)*side;
-    if (w->assisted && fabsf(front)+fabsf(side)<.1f && !w->finished) {
+    float dx=sinf(w->yaw)*front-cosf(w->yaw)*side;
+    float dz=-cosf(w->yaw)*front-sinf(w->yaw)*side;
+    const int assisted=w->assisted&&fabsf(front)+fabsf(side)<.1f&&!w->finished;
+    if(!assisted){w->detouring=0;w->detour_retry=0;}
+    else if(w->detour_retry)w->detour_retry--;
+    if (assisted) {
         Waypoint look=valley_at(v,w->mark+8.f),next=valley_at(v,w->mark+1.3f);
+        if(w->detouring&&hypotf(w->detour.x-w->foot.x,w->detour.z-w->foot.z)<.028f)w->detouring=0;
+        if(w->detouring){next.x=w->detour.x;next.z=w->detour.z;}
         dx=next.x-w->foot.x;dz=next.z-w->foot.z;
         float length=hypotf(dx,dz);
         if(length>.001f){dx/=length;dz/=length;}
-        const float aim=atan2f(look.x-w->foot.x,w->foot.z-look.z);
+        float aim=atan2f(look.x-w->foot.x,w->foot.z-look.z);
+        if(end>TRAIL_2900_METRE&&end-w->mark<21.f){
+            // At the end of guided walking, look toward the basin rather
+            // than carrying the last uphill trail tangent into the ending.
+            const float lake=atan2f(DAYEHAI_CENTER_X-w->foot.x,w->foot.z-DAYEHAI_CENTER_Z);
+            const float blend=clampf((w->mark-end+21.f)/17.f,0.f,1.f);
+            aim+=remainderf(lake-aim,6.2831853f)*blend;
+            const float distance=hypotf(DAYEHAI_CENTER_X-w->foot.x,DAYEHAI_CENTER_Z-w->foot.z);
+            const float pitch=clampf(atan2f(DAYEHAI_WATER_Y-w->foot.y-1.6f,distance),-.28f,.06f);
+            w->pitch+=clampf((pitch-w->pitch)*blend,-dt*.55f,dt*.55f);
+        }
         float delta=remainderf(aim-w->yaw,6.2831853f);
         w->yaw+=clampf(delta,-dt*1.4f,dt*1.4f);
     }
@@ -333,9 +580,8 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
     float x=before.x+dx*speed,z=before.z+dz*speed,dist;
     Waypoint p=valley_project_near(v,x,z,w->mark,78.f,&dist);
     if(dist>95.f && !w->assisted)p=valley_project_world(v,x,z,&dist);
-    const float floor=valley_height(v,x,z);
-    if(dist<=TRAIL_RADIUS && inside(&v->far,x,z) && floor-before.y<.37f && floor-before.y>-.65f
-       && landmark_clear(v,x,z,p.metre)) {
+    const float floor=valley_surface(v,x,z);
+    if(dist<=TRAIL_RADIUS&&can_step(v,before,vec(x,floor,z),p.metre,p.metre>TRAIL_2900_METRE&&(dist<2.f||w->detouring))) {
         w->foot=vec(x,floor,z);w->mark=p.metre;
         const float moved=hypotf(x-before.x,z-before.z);
         w->walked+=moved;
@@ -345,6 +591,10 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
             w->heading+=clampf(remainderf(facing-w->heading,6.2831853f),-dt*10.f,dt*10.f);
         }
     } else {
+        if(assisted&&w->mark>TRAIL_2900_METRE&&!w->detour_retry) {
+            w->detouring=0;
+            if(!plan_detour(w,v))w->detour_retry=20;
+        }
         w->pace*=fmaxf(0,1-dt*12);
         p=valley_project_near(v,w->foot.x,w->foot.z,w->mark,78.f,&dist);
     }

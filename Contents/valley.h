@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "aotai-route-data.h"
 
 typedef struct { float x, y, z; } Vec;
 typedef struct { float x, z, y, width, metre; } Waypoint;
@@ -12,14 +13,23 @@ typedef struct {
     float step,base;
     int32_t *samples;
 } Height;
-enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=3200, CREEK_LIMIT=320, EXTENSION_TILE_LIMIT=1000, ROUTE_BIN=32 };
+enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=30000, CREEK_LIMIT=320,
+    EXTENSION_TILE_LIMIT=1000, UPPER_TILE_LIMIT=16000, ROUTE_BIN=32, REGION_SIZE=1024,
+    SITE_PART_LIMIT=512, COLLISION_TILE_LIMIT=16000 };
 enum { SUN_MAP_W=1024, SUN_MAP_H=2048 };
 #define TRAIL_FIRE_METRE 3694.86f
 #define TRAIL_CAMP_METRE 4086.84f
-#define TRAIL_END_METRE 5580.60f
+#define TRAIL_2900_METRE 5580.60f
 #define TRAIL_RADIUS 3000.f
 #define TRAIL_PACE 1.64f
+#define DAYEHAI_CENTER_X 34646.f
+#define DAYEHAI_CENTER_Z (-6451.f)
+#define DAYEHAI_WATER_Y 1750.f
 typedef struct { int x,z; float mark; int32_t heights[33*33]; } TrailTile;
+typedef struct { int16_t x,z; float mark; uint8_t forest,shrub,grass,talus; int16_t heights[17*17]; } UpperTile;
+typedef struct { int16_t x,z,heights[16*16]; } CollisionTile;
+typedef struct { const char *id,*name; float x,z,mark; } TrailLandmark;
+typedef struct { Vec origin; float radius; unsigned vertices,indices,offset,water; } SitePart;
 typedef struct { float x,z,dx,dz,inverse_length_squared; } TrailSegment;
 typedef struct { float x0,z0,x1,z1; } TrailBounds;
 typedef struct {Vec center,along,side,water;float length,width;} CampSite;
@@ -29,7 +39,11 @@ typedef struct {
     TrailSegment segments[WAYPOINT_LIMIT-1];
     TrailBounds boxes[(WAYPOINT_LIMIT+ROUTE_BIN-1)/ROUTE_BIN];
     TrailTile *extension;
-    unsigned route_count,intro_count,creek_count,extension_count;
+    UpperTile *upper;
+    CollisionTile *collision;
+    uint8_t upper_regions[64*32];
+    SitePart site_parts[SITE_PART_LIMIT];
+    unsigned route_count,intro_count,creek_count,extension_count,upper_count,site_count,collision_count;
 } Valley;
 typedef struct {
     Vec pos;
@@ -50,10 +64,10 @@ typedef struct {
     int failed;
 } Mesh;
 typedef struct {
-    Vec foot;
+    Vec foot,detour;
     float yaw,pitch,mark,progress,walked,pace,step_phase,heading;
-    unsigned tile_transitions,visit_count,speed,third_person;
-    int tile_x,tile_z,finished,assisted;
+    unsigned tile_transitions,visit_count,speed,third_person,detour_retry;
+    int tile_x,tile_z,finished,assisted,detouring;
 } Walker;
 
 float clampf(float v,float lo,float hi);
@@ -65,9 +79,16 @@ float dot(Vec a,Vec b);
 int valley_load(Valley *world);
 void valley_free(Valley *world);
 float valley_height(const Valley *world,float x,float z);
+float valley_surface(const Valley *world,float x,float z);
+float valley_far_height(const Valley *world,float x,float z);
 const TrailTile *valley_tile(const Valley *world,int x,int z);
+const UpperTile *valley_upper_tile(const Valley *world,int x,int z);
+int valley_has_upper_region(const Valley *world,int rx,int rz);
+extern const TrailLandmark valley_landmarks[];
+extern const unsigned valley_landmark_count;
 int valley_walkable(const Valley *world,float x,float z);
 int valley_has_detail(const Valley *world,float x,float z);
+int valley_has_lower_detail(const Valley *world,float x,float z);
 void valley_sun_map(const Valley *world,float matrix[16]);
 Waypoint valley_project(const Valley *world,float x,float z,float *distance);
 Waypoint valley_project_near(const Valley *world,float x,float z,float mark,float range,float *distance);
@@ -76,6 +97,9 @@ Waypoint valley_at(const Valley *world,float metre);
 CampSite valley_camp(const Valley *world,int high);
 float valley_camp_shape(CampSite camp,float x,float z);
 int mesh_build(Mesh *mesh,const Valley *world);
+int mesh_region(Mesh *mesh,const Valley *world,int rx,int rz,int detail);
+int mesh_region_strip(Mesh *mesh,const Valley *world,int rx,int rz,int detail,int strip);
+int mesh_site(Mesh *mesh,const Valley *world,unsigned part);
 int mesh_extension_ground(Mesh *mesh,const Valley *world);
 int mesh_plants(Mesh *mesh,const Valley *world,int tx,int tz,int lod);
 int mesh_bake_plant_library(const char *path);
@@ -84,6 +108,7 @@ void mesh_free_plant_library(void);
 void mesh_free(Mesh *m);
 void walker_reset(Walker *w,const Valley *world);
 int walker_teleport(Walker *w,const Valley *world,float x,float z);
+int walker_restore(Walker *w,const Valley *world,float x,float z,float mark,float progress,int finished);
 void walker_step(Walker *w,const Valley *world,float forward,float strafe,float dt);
 void walker_tick(Walker *w,const Valley *world,float forward,float strafe);
 

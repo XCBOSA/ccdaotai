@@ -38,12 +38,11 @@ int main(void) {
     assert(ftell(atlas)==(long)SUN_MAP_W*SUN_MAP_H*4);
     fclose(atlas);
     Mesh scene={0};assert(mesh_build(&scene,&valley));
-    assert(scene.near_count==52 && scene.far_count>48 && scene.used>100000);
+    assert(scene.near_count==52 && scene.used>55000);
     assert(scene.index_count%3==0);
     for(unsigned i=0;i<scene.index_count;i++)assert(scene.indices[i]<scene.used);
     check_batch(&scene,scene.sky);check_batch(&scene,scene.props);check_batch(&scene,scene.water);
     for(unsigned i=0;i<scene.near_count;i++)check_batch(&scene,scene.near[i]);
-    for(unsigned i=0;i<scene.far_count;i++)if(scene.far_tiles[i].count)check_batch(&scene,scene.far_tiles[i]);
     printf("CPU mesh: %u vertices, %u triangles, %zu bytes\n",scene.used,scene.index_count/3,
         scene.used*sizeof(Vertex)+scene.index_count*sizeof(uint32_t));
     mesh_free(&scene);
@@ -74,18 +73,27 @@ int main(void) {
     assert(inside_count&&outside_count);
     assert(!walker_teleport(&person,&valley,INFINITY,0));
     assert(!walker_teleport(&person,&valley,0,NAN));
+    assert(!walker_teleport(&person,&valley,34646.013f,-6451.348f));
+    assert(!walker_teleport(&person,&valley,34765.8f,-6962.f));
+    // Ground samples under the archived shallow spring surfaces must not
+    // bridge over the fine channels and hide them in the SDL frame.
+    assert(valley_height(&valley,10444.19f,-7337.74f)<1469.44f);
+    assert(valley_height(&valley,25202.85f,-10942.85f)<1267.75f);
+    assert(valley_height(&valley,28374.99f,-9381.49f)<1325.63f);
+    assert(walker_teleport(&person,&valley,34579.f,-6529.f));
     walker_reset(&person,&valley);
     walker_step(&person,&valley,1,0,1.f/60.f);
     assert(person.walked>.02f);
     person.assisted=1;
     float previous=0;
-    for(int i=0;i<245000 && !person.finished;i++) {
+    for(int i=0;i<2200000 && !person.finished;i++) {
         walker_step(&person,&valley,0,0,1.f/60.f);
         assert(person.progress-previous<2.f);
         previous=person.progress;
     }
-    if(!person.finished)fprintf(stderr,"Stopped at %.3fm, mark %.3fm, height %.3f\n",person.progress,person.mark,person.foot.y);
-    assert(person.finished && person.walked>5300.f && person.tile_transitions>=145);
+    if(!person.finished)fprintf(stderr,"Stopped at %.3fm, mark %.3fm, foot %.3f %.3f %.3f\n",
+        person.progress,person.mark,person.foot.x,person.foot.y,person.foot.z);
+    assert(person.finished && person.walked>50000.f && person.tile_transitions>=1500);
     Walker quick,normal;
     walker_reset(&normal,&valley);walker_reset(&quick,&valley);
     assert(normal.speed==1 && normal.third_person);
@@ -103,6 +111,25 @@ int main(void) {
     check_batch(&extension,extension.camps[1]);
     for(unsigned i=0;i<extension.near_count;i++)check_batch(&extension,extension.near[i]);
     mesh_free(&extension);
+    const Waypoint end=valley_at(&valley,TRAIL_END_METRE);
+    const int rx=(int)floorf(end.x/REGION_SIZE),rz=(int)floorf(end.z/REGION_SIZE);
+    assert(valley_has_upper_region(&valley,rx,rz));
+    Mesh ridge={0};assert(mesh_region(&ridge,&valley,rx,rz,0));
+    check_batch(&ridge,ridge.far);const unsigned coarse=ridge.used;
+    ridge.used=ridge.index_count=0;
+    assert(mesh_region(&ridge,&valley,rx,rz,1)&&ridge.used>coarse);
+    for(unsigned i=0;i<ridge.far_count;i++)check_batch(&ridge,ridge.far_tiles[i]);
+    mesh_free(&ridge);
+    Mesh site={0};unsigned water_parts=0,total_faces=0;
+    assert(valley.site_count>100 && valley_landmark_count>=40);
+    for(unsigned i=0;i<valley.site_count;i++){
+        assert(mesh_site(&site,&valley,i));
+        check_batch(&site,site.props);
+        water_parts+=valley.site_parts[i].water;
+        total_faces+=site.index_count/3;
+    }
+    assert(water_parts>=6&&total_faces>700000);
+    mesh_free(&site);
     unsigned last=UINT32_MAX;
     for(int lod=0;lod<4;lod++){
         Mesh plants={0};

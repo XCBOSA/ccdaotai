@@ -11,25 +11,42 @@ typedef struct {float matrix[16],eye[4],right[4],up[4],forward[4],actor[4],pose[
 typedef struct {float matrix[16],texel[4];} Shadows;
 typedef struct {Vec pos;uint8_t unused[4];float uv[2];} HikerVertex;
 enum { MATERIAL_SIDE=1024, HIKER_POSE_WIDTH=1024, HIKER_POSE_HEIGHT=2048,
-       PLANT_POOL=140, PLANT_DRAW_CHUNK=72000 };
+       PLANT_POOL=140, PLANT_DRAW_CHUNK=72000, BASE_REGIONS=100, DETAIL_REGIONS=9, REGION_STRIPS=8,
+       SITE_SLOTS=48 };
 typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;int x,z,lod,ready,preview;} RenderTile;
+typedef struct {
+    SDL_GPUBuffer *vertex,*index;
+    Span span[REGION_STRIPS];
+    unsigned count;
+    int x,z,ready;
+} Region;
+typedef struct {SDL_GPUBuffer *vertex,*index;Span span;int ready;unsigned part;} SiteGPU;
 static SDL_Window *window;
 static SDL_GPUDevice *gpu;
 static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline,*hiker_pipeline;
 static SDL_GPUBuffer *buffer,*index_buffer;
 static SDL_GPUBuffer *route_buffer,*route_index,*hiker_buffer,*hiker_indices;
-static SDL_GPUTexture *depth,*materials,*sun_map,*hiker_albedo,*hiker_poses;
+static SDL_GPUTexture *depth,*materials,*sun_map,*hiker_albedo,*hiker_poses,*granite;
+static SDL_GPUTexture *reflection_atlas;
 static SDL_GPUSampler *material_sampler,*shadow_sampler;
 static Shadows light_data;
-static Span sky,props,water,near[TILE_LIMIT],far_tiles[TILE_LIMIT];
+static Span sky,props,water,near[TILE_LIMIT];
 static Span route_groups[TILE_LIMIT],camp_props[2];
 static RenderTile plants[PLANT_POOL];
 static Mesh vegetation_staging;
+static Region base_regions[BASE_REGIONS],detail_regions[DETAIL_REGIONS];
+static Mesh base_staging,detail_staging;
+static SiteGPU sites[SITE_SLOTS];
+static Mesh site_staging;
+static uint8_t unusable_site[SITE_PART_LIMIT];
+static float site_wait_x=INFINITY,site_wait_z=INFINITY;
+static int pending_x,pending_z,pending_strip;
+static float region_wait_x=INFINITY,region_wait_z=INFINITY;
 static unsigned planted_lods;
 static float plant_wait_x=INFINITY,plant_wait_z=INFINITY,plant_wait_yaw;
 static Uint64 next_plant_work;
 static const Valley *live_world;
-static unsigned near_count,far_count,route_count,hiker_count,hiker_vertices,hiker_frames,depth_w,depth_h,stream_failures;
+static unsigned near_count,route_count,hiker_count,hiker_vertices,hiker_frames,depth_w,depth_h,stream_failures;
 static int initialized,surface_w,surface_h;
 static char diagnostic[360];
 
@@ -50,7 +67,7 @@ static int setup(void) {
     if(ferror(f) || size==0 || size>limit){free(code);fclose(f);return SDL_SetError("光影文件无法读取");}
     fclose(f);code[size]=0;
     SDL_GPUShader *v=shader(code,size,"relayVertex",SDL_GPU_SHADERSTAGE_VERTEX,1,0);
-    SDL_GPUShader *p=v?shader(code,size,"relayFragment",SDL_GPU_SHADERSTAGE_FRAGMENT,2,2):NULL;
+    SDL_GPUShader *p=v?shader(code,size,"relayFragment",SDL_GPU_SHADERSTAGE_FRAGMENT,2,4):NULL;
     if(!p){if(v)SDL_ReleaseGPUShader(gpu,v);free(code);return 0;}
     const SDL_GPUVertexAttribute attrs[]={
         {0,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,offsetof(Vertex,pos)},
@@ -139,6 +156,8 @@ static int rgba_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,
 static int art_textures(const Valley *world) {
     if(!rgba_texture(&materials,MATERIAL_SIDE,MATERIAL_SIDE,"Assets/woods-materials.rgba",NULL) ||
        !rgba_texture(&sun_map,SUN_MAP_W,SUN_MAP_H,"Assets/woods-sun.rgba",NULL) ||
+       !rgba_texture(&granite,1024,512,"Assets/aotai-rock.rgba",NULL) ||
+       !rgba_texture(&reflection_atlas,1024,384,"Assets/aotai-lake-reflections.rgba",NULL) ||
        !rgba_texture(&hiker_albedo,1024,1024,"Assets/hiker-albedo.rgba",NULL))return 0;
     SDL_GPUSamplerCreateInfo sampler={.min_filter=SDL_GPU_FILTER_LINEAR,.mag_filter=SDL_GPU_FILTER_LINEAR,
         .address_mode_u=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,.address_mode_v=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
@@ -147,6 +166,7 @@ static int art_textures(const Valley *world) {
     shadow_sampler=SDL_CreateGPUSampler(gpu,&sampler);
     valley_sun_map(world,light_data.matrix);
     light_data.texel[0]=1.f/SUN_MAP_W;light_data.texel[1]=1.f/SUN_MAP_H;
+    if(material_sampler&&shadow_sampler){puts("AOTAI terrain reflection atlas loaded");fflush(stdout);}
     return material_sampler && shadow_sampler;
 }
 static int wire_fits(const Mesh *mesh,Span span) {
@@ -194,14 +214,12 @@ static int upload(const Valley *world) {
     Mesh mesh={0};Uint64 start=SDL_GetTicksNS();
     if(!mesh_build(&mesh,world)){mesh_free(&mesh);return SDL_SetError("龙王河谷几何超过预算");}
     sky=mesh.sky;props=mesh.props;water=mesh.water;
-    near_count=mesh.near_count;far_count=mesh.far_count;
-    int fits=near_count && far_count && wire_fits(&mesh,sky)
+    near_count=mesh.near_count;
+    int fits=near_count && wire_fits(&mesh,sky)
         && wire_fits(&mesh,props) && wire_fits(&mesh,water);
     for(unsigned i=0;fits && i<near_count;i++)fits=wire_fits(&mesh,mesh.near[i]);
-    for(unsigned i=0;fits && i<far_count;i++)fits=!mesh.far_tiles[i].count||wire_fits(&mesh,mesh.far_tiles[i]);
     if(!fits){mesh_free(&mesh);return SDL_SetError("地形批次超出宿主预算");}
     memcpy(near,mesh.near,near_count*sizeof(*near));
-    memcpy(far_tiles,mesh.far_tiles,far_count*sizeof(*far_tiles));
     const unsigned vertex_bytes=mesh.used*sizeof(Vertex),index_bytes=mesh.index_count*sizeof(uint32_t);
     const unsigned vertices=mesh.used,indices=mesh.index_count;
     int ok=upload_data(&buffer,SDL_GPU_BUFFERUSAGE_VERTEX,mesh.vertices,vertex_bytes);
@@ -273,6 +291,142 @@ static void release_tile(RenderTile *tile) {
     if(tile->vertex)SDL_ReleaseGPUBuffer(gpu,tile->vertex);
     if(tile->index)SDL_ReleaseGPUBuffer(gpu,tile->index);
     *tile=(RenderTile){0};
+}
+static void release_region(Region *region) {
+    if(region->vertex)SDL_ReleaseGPUBuffer(gpu,region->vertex);
+    if(region->index)SDL_ReleaseGPUBuffer(gpu,region->index);
+    *region=(Region){0};
+}
+static float region_distance(int tx,int tz,float x,float z) {
+    const float dx=fmaxf(0,fabsf(tx*1024.f+512-x)-512.f);
+    const float dz=fmaxf(0,fabsf(tz*1024.f+512-z)-512.f);
+    return dx*dx+dz*dz;
+}
+static int region_index(const Region *pool,unsigned count,int x,int z) {
+    for(unsigned i=0;i<count;i++)if(pool[i].ready&&pool[i].x==x&&pool[i].z==z)return (int)i;
+    return -1;
+}
+static void reset_staging(Mesh *m) {
+    m->used=m->index_count=m->far_count=0;m->failed=0;
+}
+static void publish_region(Region *pool,unsigned capacity,Mesh *m,int x,int z,int detail,const Walker *w) {
+    unsigned index=capacity;
+    float farthest=-1.f;
+    for(unsigned i=0;i<capacity;i++){
+        if(!pool[i].ready){index=i;break;}
+        const float d=region_distance(pool[i].x,pool[i].z,w->foot.x,w->foot.z);
+        if(d>farthest){index=i;farthest=d;}
+    }
+    if(index==capacity)return;
+    Region fresh={.count=detail?m->far_count:1,.x=x,.z=z,.ready=1};
+    if(detail)memcpy(fresh.span,m->far_tiles,fresh.count*sizeof *fresh.span);
+    else fresh.span[0]=m->far;
+    int ok=1;
+    for(unsigned i=0;ok&&i<fresh.count;i++)ok=!fresh.span[i].count||wire_fits(m,fresh.span[i]);
+    if(ok&&m->index_count)ok=upload_data(&fresh.vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
+        upload_data(&fresh.index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t));
+    if(!ok){
+        release_region(&fresh);
+        if(stream_failures++==0)fprintf(stderr,"AOTAI terrain upload failed (%d,%d): %s\n",x,z,SDL_GetError());
+        return;
+    }
+    release_region(&pool[index]);pool[index]=fresh;
+}
+static int region_wanted(const Walker *w,int detail,int *nextx,int *nextz) {
+    const Height *f=&live_world->far;
+    const int rx=(int)floorf(w->foot.x/1024.f),rz=(int)floorf(w->foot.z/1024.f);
+    const int off=detail?1:5;
+    const float radius=detail?340.f:4410.f;
+    const float frontx=sinf(w->yaw),frontz=-cosf(w->yaw);
+    float best=INFINITY;
+    const Region *pool=detail?detail_regions:base_regions;
+    const unsigned count=detail?DETAIL_REGIONS:BASE_REGIONS;
+    for(int z=rz-off;z<=rz+off;z++)for(int x=rx-off;x<=rx+off;x++){
+        if(x<f->x/1024||z<f->z/1024||x>=f->x/1024+(int)(f->w-1)/32||z>=f->z/1024+(int)(f->h-1)/32)
+            continue;
+        const float d=region_distance(x,z,w->foot.x,w->foot.z);
+        if(d>radius*radius||(detail&&!valley_has_upper_region(live_world,x,z)))continue;
+        if(region_index(pool,count,x,z)>=0)continue;
+        const float px=x*1024.f+512-w->foot.x,pz=z*1024.f+512-w->foot.z;
+        const float defer=(px*frontx+pz*frontz)<-360.f?(detail?10000.f:500000.f):0.f;
+        const float priority=d+defer+.05f*(px*px+pz*pz);
+        if(priority<best){best=priority;*nextx=x;*nextz=z;}
+    }
+    return isfinite(best);
+}
+static void stream_regions(const Walker *w) {
+    if(hypotf(w->foot.x-region_wait_x,w->foot.z-region_wait_z)<35.f)return;
+    int x=0,z=0;
+    int remaining=region_wanted(w,0,&x,&z);
+    if(remaining){
+        reset_staging(&base_staging);
+        if(mesh_region(&base_staging,live_world,x,z,0))
+            publish_region(base_regions,BASE_REGIONS,&base_staging,x,z,0,w);
+    }
+    if(pending_strip&&region_distance(pending_x,pending_z,w->foot.x,w->foot.z)>490.f*490.f)
+        pending_strip=0;
+    if(!pending_strip&&region_wanted(w,1,&x,&z)){
+        pending_x=x;pending_z=z;reset_staging(&detail_staging);pending_strip=1;
+    }
+    if(pending_strip){
+        if(!mesh_region_strip(&detail_staging,live_world,pending_x,pending_z,1,pending_strip-1))pending_strip=0;
+        else if(++pending_strip>REGION_STRIPS){
+            publish_region(detail_regions,DETAIL_REGIONS,&detail_staging,pending_x,pending_z,1,w);
+            pending_strip=0;
+        }
+    }else if(!remaining){
+        region_wait_x=w->foot.x;region_wait_z=w->foot.z;
+    }
+}
+static void release_site(SiteGPU *site) {
+    if(site->vertex)SDL_ReleaseGPUBuffer(gpu,site->vertex);
+    if(site->index)SDL_ReleaseGPUBuffer(gpu,site->index);
+    *site=(SiteGPU){0};
+}
+static float site_distance(const SitePart *p,const Walker *w) {
+    return fmaxf(hypotf(p->origin.x-w->foot.x,p->origin.z-w->foot.z)-p->radius,0);
+}
+static void stream_sites(const Walker *w) {
+    if(hypotf(w->foot.x-site_wait_x,w->foot.z-site_wait_z)<28.f)return;
+    int nearest=-1;
+    unsigned freeSlot=SITE_SLOTS;
+    uint8_t live[SITE_PART_LIMIT]={0};
+    for(unsigned i=0;i<SITE_SLOTS;i++){
+        SiteGPU *s=&sites[i];
+        if(s->ready&&site_distance(&live_world->site_parts[s->part],w)>980.f)release_site(s);
+        if(s->ready)live[s->part]=1;
+        else if(freeSlot==SITE_SLOTS)freeSlot=i;
+    }
+    float best=720.f;
+    for(unsigned i=0;i<live_world->site_count;i++){
+        if(live[i]||unusable_site[i])continue;
+        const float d=site_distance(&live_world->site_parts[i],w);
+        if(d<best){nearest=(int)i;best=d;}
+    }
+    if(freeSlot==SITE_SLOTS){
+        float farthest=best+110;
+        for(unsigned i=0;i<SITE_SLOTS;i++){
+            const float d=site_distance(&live_world->site_parts[sites[i].part],w);
+            if(d>farthest){farthest=d;freeSlot=i;}
+        }
+    }
+    if(nearest<0||freeSlot==SITE_SLOTS){
+        site_wait_x=w->foot.x;site_wait_z=w->foot.z;return;
+    }
+    const unsigned part=(unsigned)nearest;
+    Mesh *m=&site_staging;
+    SiteGPU fresh={.ready=1,.part=part};
+    int ok=mesh_site(m,live_world,part)&&wire_fits(m,m->props);
+    if(ok){
+        fresh.span=m->props;
+        ok=upload_data(&fresh.vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
+            upload_data(&fresh.index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t));
+    }
+    if(ok){release_site(&sites[freeSlot]);sites[freeSlot]=fresh;}
+    else {
+        release_site(&fresh);unusable_site[part]=1;
+        if(stream_failures++<3)fprintf(stderr,"AOTAI site batch %u unavailable: %s\n",part,SDL_GetError());
+    }
 }
 static int start_tile(RenderTile *slot,int x,int z,int lod) {
     Mesh *m=&vegetation_staging;
@@ -395,6 +549,10 @@ error:
 }
 void video_close(void) {
     for(unsigned i=0;i<PLANT_POOL;i++)release_tile(&plants[i]);
+    for(unsigned i=0;i<BASE_REGIONS;i++)release_region(&base_regions[i]);
+    for(unsigned i=0;i<DETAIL_REGIONS;i++)release_region(&detail_regions[i]);
+    for(unsigned i=0;i<SITE_SLOTS;i++)release_site(&sites[i]);
+    mesh_free(&base_staging);mesh_free(&detail_staging);mesh_free(&site_staging);
     mesh_free(&vegetation_staging);
     mesh_free_plant_library();
     if(route_buffer)SDL_ReleaseGPUBuffer(gpu,route_buffer);
@@ -402,7 +560,9 @@ void video_close(void) {
     if(hiker_buffer)SDL_ReleaseGPUBuffer(gpu,hiker_buffer);
     if(hiker_indices)SDL_ReleaseGPUBuffer(gpu,hiker_indices);
     if(depth)SDL_ReleaseGPUTexture(gpu,depth);
+    if(reflection_atlas)SDL_ReleaseGPUTexture(gpu,reflection_atlas);
     if(materials)SDL_ReleaseGPUTexture(gpu,materials);
+    if(granite)SDL_ReleaseGPUTexture(gpu,granite);
     if(sun_map)SDL_ReleaseGPUTexture(gpu,sun_map);
     if(hiker_albedo)SDL_ReleaseGPUTexture(gpu,hiker_albedo);
     if(hiker_poses)SDL_ReleaseGPUTexture(gpu,hiker_poses);
@@ -420,11 +580,14 @@ void video_close(void) {
     if(gpu)SDL_DestroyGPUDevice(gpu);
     if(initialized)SDL_QuitSubSystem(SDL_INIT_VIDEO);
     depth=NULL;buffer=index_buffer=NULL;pipeline=water_pipeline=NULL;window=NULL;gpu=NULL;initialized=0;depth_w=depth_h=0;
-    materials=sun_map=NULL;material_sampler=shadow_sampler=NULL;
+    materials=sun_map=granite=NULL;material_sampler=shadow_sampler=NULL;
     route_buffer=route_index=hiker_buffer=hiker_indices=NULL;live_world=NULL;
     hiker_albedo=hiker_poses=NULL;hiker_pipeline=NULL;
     planted_lods=0;plant_wait_x=plant_wait_z=INFINITY;plant_wait_yaw=0;next_plant_work=0;
-    route_count=far_count=hiker_count=hiker_vertices=hiker_frames=stream_failures=0;
+    route_count=hiker_count=hiker_vertices=hiker_frames=stream_failures=0;
+    pending_strip=0;region_wait_x=region_wait_z=INFINITY;
+    site_wait_x=site_wait_z=INFINITY;memset(unusable_site,0,sizeof unusable_site);
+    reflection_atlas=NULL;
     surface_w=surface_h=0;
 }
 const char *video_error(void) { return diagnostic; }
@@ -473,15 +636,16 @@ static Camera camera(const Walker *p,float aspect,float time) {
     Vec eye=plus(p->foot,vec(0,1,0),1.68f+sinf(p->step_phase)*clampf(p->pace*.009f,0,.032f));
     const float yaw=p->yaw,pitch=p->pitch;
     Vec f=vec(sinf(yaw)*cosf(pitch),sinf(pitch),-cosf(yaw)*cosf(pitch));
-    Vec r=vec(cosf(yaw),0,sinf(yaw)),u=cross(r,f);
+    // East, up, north is left-handed. This is the physical right direction
+    // for the source map, not a mirrored view of every landmark.
+    Vec r=vec(-cosf(yaw),0,-sinf(yaw)),u=cross(f,r);
     if(p->third_person) {
         const Vec anchor=plus(p->foot,vec(0,1,0),1.22f);
         const Vec goal=plus(plus(anchor,f,-3.85f),vec(0,1,0),.49f);
         const Vec arm=plus(goal,anchor,-1.f);
-        eye=plus(anchor,arm,.14f);
-        for(unsigned i=2;i<=12;i++) {
-            const Vec probe=plus(anchor,arm,i/12.f);
-            if(probe.y<valley_height(live_world,probe.x,probe.z)+.21f)break;
+        for(unsigned i=1;i<=32;i++) {
+            const Vec probe=plus(anchor,arm,i/32.f);
+            if(probe.y<valley_surface(live_world,probe.x,probe.z)+.27f)break;
             eye=probe;
         }
     }
@@ -523,39 +687,7 @@ static void bind_mesh(SDL_GPURenderPass *pass,SDL_GPUBuffer *vertex,SDL_GPUBuffe
     SDL_BindGPUVertexBuffers(pass,0,&vb,1);
     if(index)SDL_BindGPUIndexBuffer(pass,&ib,SDL_GPU_INDEXELEMENTSIZE_32BIT);
 }
-int video_draw(const Walker *w,float clock) {
-    if(!window)return -1;
-    stream_plants(w);
-    SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
-    if(!cmd)return -1;
-    Uint32 x=0,y=0;SDL_GPUTexture *target=NULL;
-    if(!SDL_AcquireGPUSwapchainTexture(cmd,window,&target,&x,&y)) { SDL_CancelGPUCommandBuffer(cmd);return -1; }
-    if(!target || !x || !y)return SDL_SubmitGPUCommandBuffer(cmd)?0:-1;
-    if(!build_depth(x,y)){SDL_CancelGPUCommandBuffer(cmd);return -1;}
-    Camera c=camera(w,(float)x/(float)y,clock);
-    unsigned pose_a=0,pose_b=0;
-    if(w->pace>.035f && hiker_frames) {
-        const float frame=w->step_phase*(hiker_frames/6.2831853f);
-        const unsigned step=(unsigned)frame;
-        pose_a=1+step%hiker_frames;pose_b=1+(step+1)%hiker_frames;
-        c.pose[2]=frame-floorf(frame);
-    } else c.pose[2]=0;
-    c.actor[3]=(float)hiker_vertices;
-    c.forward[3]=(float)pose_a;
-    c.pose[3]=(float)pose_b;
-    const Frustum clip=make_frustum(&c);
-    const SDL_GPUColorTargetInfo color={.texture=target,.clear_color={.38f,.52f,.65f,1},
-        .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE};
-    const SDL_GPUDepthStencilTargetInfo z={.texture=depth,.clear_depth=1,.load_op=SDL_GPU_LOADOP_CLEAR,
-        .store_op=SDL_GPU_STOREOP_DONT_CARE,.stencil_load_op=SDL_GPU_LOADOP_DONT_CARE};
-    SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(cmd,&color,1,&z);
-    if(!pass){SDL_CancelGPUCommandBuffer(cmd);return -1;}
-    SDL_BindGPUGraphicsPipeline(pass,pipeline);
-    SDL_PushGPUVertexUniformData(cmd,0,&c,sizeof c);
-    SDL_PushGPUFragmentUniformData(cmd,0,&c,sizeof c);
-    SDL_PushGPUFragmentUniformData(cmd,1,&light_data,sizeof light_data);
-    const SDL_GPUTextureSamplerBinding textures[]={{materials,material_sampler},{sun_map,shadow_sampler}};
-    SDL_BindGPUFragmentSamplers(pass,0,textures,2);
+static void draw_world(SDL_GPURenderPass *pass,Frustum clip) {
     bind_mesh(pass,buffer,index_buffer);
     for(unsigned i=0;i<near_count;i++) {
         const Span a=near[i];
@@ -568,6 +700,11 @@ int video_draw(const Walker *w,float clock) {
     bind_mesh(pass,route_buffer,route_index);
     for(unsigned i=0;i<route_count;i++)if(sees_tile(&clip,route_groups[i]))draw(pass,route_groups[i]);
     for(unsigned i=0;i<2;i++)if(sees_tile(&clip,camp_props[i]))draw(pass,camp_props[i]);
+    for(unsigned i=0;i<SITE_SLOTS;i++){
+        const SiteGPU *s=&sites[i];
+        if(!s->ready||live_world->site_parts[s->part].water||!sees_tile(&clip,s->span))continue;
+        bind_mesh(pass,s->vertex,s->index);draw(pass,s->span);
+    }
     for(unsigned i=0;i<PLANT_POOL;i++) {
         const RenderTile *t=&plants[i];
         if(!t->ready||!t->shape.count||!sees_tile(&clip,t->shape))continue;
@@ -578,12 +715,59 @@ int video_draw(const Walker *w,float clock) {
             draw(pass,chunk);
         }
     }
+    for(unsigned p=0;p<2;p++){
+        const Region *pool=p?detail_regions:base_regions;
+        const unsigned count=p?DETAIL_REGIONS:BASE_REGIONS;
+        for(unsigned i=0;i<count;i++){
+            const Region *r=&pool[i];
+            if(!r->ready||!r->index||region_distance(r->x,r->z,clip.eye.x,clip.eye.z)>4400.f*4400.f||
+               (!p&&region_index(detail_regions,DETAIL_REGIONS,r->x,r->z)>=0))continue;
+            int bound=0;
+            for(unsigned j=0;j<r->count;j++)if(r->span[j].count&&sees_tile(&clip,r->span[j])){
+                if(!bound){bind_mesh(pass,r->vertex,r->index);bound=1;}
+                draw(pass,r->span[j]);
+            }
+        }
+    }
     bind_mesh(pass,buffer,index_buffer);
-    // The nearby trail and trees already hold depth, so the ridges and the
-    // sky do not shade the same pixels underneath them.
-    for(unsigned i=0;i<far_count;i++)if(sees_tile(&clip,far_tiles[i]))draw(pass,far_tiles[i]);
     draw(pass,sky);
-    if(w->third_person) {
+}
+int video_draw(const Walker *w,float clock) {
+    if(!window)return -1;
+    stream_regions(w);
+    stream_sites(w);
+    stream_plants(w);
+    SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
+    if(!cmd)return -1;
+    Uint32 x=0,y=0;SDL_GPUTexture *target=NULL;
+    if(!SDL_AcquireGPUSwapchainTexture(cmd,window,&target,&x,&y)) { SDL_CancelGPUCommandBuffer(cmd);return -1; }
+    if(!target||!x||!y)return SDL_SubmitGPUCommandBuffer(cmd)?0:-1;
+    if(!build_depth(x,y)){SDL_CancelGPUCommandBuffer(cmd);return -1;}
+    Camera c=camera(w,(float)x/(float)y,clock);
+    unsigned pose_a=0,pose_b=0;
+    if(w->pace>.035f && hiker_frames) {
+        const float frame=w->step_phase*(hiker_frames/6.2831853f);
+        const unsigned step=(unsigned)frame;
+        pose_a=1+step%hiker_frames;pose_b=1+(step+1)%hiker_frames;
+        c.pose[2]=frame-floorf(frame);
+    } else c.pose[2]=0;
+    c.actor[3]=(float)hiker_vertices;c.forward[3]=(float)pose_a;c.pose[3]=(float)pose_b;
+    const Frustum clip=make_frustum(&c);
+    const SDL_GPUColorTargetInfo color={.texture=target,.clear_color={.38f,.52f,.65f,1},
+        .load_op=SDL_GPU_LOADOP_CLEAR,.store_op=SDL_GPU_STOREOP_STORE};
+    const SDL_GPUDepthStencilTargetInfo z={.texture=depth,.clear_depth=1,.load_op=SDL_GPU_LOADOP_CLEAR,
+        .store_op=SDL_GPU_STOREOP_DONT_CARE,.stencil_load_op=SDL_GPU_LOADOP_DONT_CARE};
+    SDL_GPURenderPass *pass=SDL_BeginGPURenderPass(cmd,&color,1,&z);
+    if(!pass){SDL_CancelGPUCommandBuffer(cmd);return -1;}
+    SDL_BindGPUGraphicsPipeline(pass,pipeline);
+    SDL_PushGPUVertexUniformData(cmd,0,&c,sizeof c);
+    SDL_PushGPUFragmentUniformData(cmd,0,&c,sizeof c);
+    SDL_PushGPUFragmentUniformData(cmd,1,&light_data,sizeof light_data);
+    const SDL_GPUTextureSamplerBinding textures[]={{materials,material_sampler},{sun_map,shadow_sampler},
+        {granite,material_sampler},{reflection_atlas,material_sampler}};
+    SDL_BindGPUFragmentSamplers(pass,0,textures,4);
+    draw_world(pass,clip);
+    if(w->third_person&&hypotf(c.eye[0]-w->foot.x,c.eye[2]-w->foot.z)>2.35f) {
         const SDL_GPUTextureSamplerBinding albedo={hiker_albedo,material_sampler};
         const SDL_GPUTextureSamplerBinding poses={hiker_poses,shadow_sampler};
         SDL_BindGPUGraphicsPipeline(pass,hiker_pipeline);
@@ -592,10 +776,15 @@ int video_draw(const Walker *w,float clock) {
         SDL_BindGPUFragmentSamplers(pass,0,&albedo,1);
         SDL_DrawGPUIndexedPrimitives(pass,hiker_count,1,0,0,0);
         bind_mesh(pass,buffer,index_buffer);
-        SDL_BindGPUFragmentSamplers(pass,0,textures,2);
+        SDL_BindGPUFragmentSamplers(pass,0,textures,4);
     }
     SDL_BindGPUGraphicsPipeline(pass,water_pipeline);
     draw(pass,water);
+    for(unsigned i=0;i<SITE_SLOTS;i++){
+        const SiteGPU *s=&sites[i];
+        if(!s->ready||!live_world->site_parts[s->part].water||!sees_tile(&clip,s->span))continue;
+        bind_mesh(pass,s->vertex,s->index);draw(pass,s->span);
+    }
     SDL_EndGPURenderPass(pass);
     return SDL_SubmitGPUCommandBuffer(cmd)?1:-1;
 }

@@ -1,0 +1,517 @@
+{
+  "source": "https://www.openstreetmap.org/relation/10548040",
+  "topology": [
+    "way/199946472",
+    "way/468270818",
+    "way/429788613",
+    "way/199946470",
+    "way/468270817",
+    "way/468248429",
+    "way/468248430",
+    "way/1487071641",
+    "way/1487071640",
+    "way/199946467",
+    "way/468270821",
+    "way/468311331",
+    "way/468270820",
+    "way/468270822",
+    "way/468270815",
+    "way/468270819",
+    "way/199946489",
+    "way/468360929",
+    "way/199946461",
+    "way/468360928"
+  ],
+  "seamMetres": 0.2608103931887402,
+  "crop": {
+    "x": -5120,
+    "z": -15360,
+    "w": 1409,
+    "h": 641,
+    "step": 32
+  },
+  "origin": [
+    -19912,
+    1850,
+    7584
+  ],
+  "courseMetres": 51456.696965029674,
+  "sites": [
+    {
+      "id": "songlin",
+      "name": "松树林营地",
+      "x": 1365.9099999999999,
+      "z": -5304.67,
+      "mark": 6450.363174641109,
+      "routeOffset": 3.227673212425714,
+      "source": "node/4076387341"
+    },
+    {
+      "id": "penjingyuan",
+      "name": "盆景园",
+      "x": 776.7000000000007,
+      "z": -6066.05,
+      "mark": 7452.037683010626,
+      "routeOffset": 6.923926975230886,
+      "source": "node/4628100202"
+    },
+    {
+      "id": "penjing-camp",
+      "name": "盆景园营地",
+      "x": 520.1100000000006,
+      "z": -6256.8,
+      "mark": 7760.934430255388,
+      "routeOffset": 63.40878741182991,
+      "source": "node/4076387346"
+    },
+    {
+      "id": "baiqimiao",
+      "name": "白起庙",
+      "x": 488.380000000001,
+      "z": -6532.12,
+      "mark": 8028.813458565352,
+      "routeOffset": 15.944059121923424,
+      "source": "node/4076387345"
+    },
+    {
+      "id": "navigation-old",
+      "name": "鳌山导航架",
+      "x": 3125.0499999999993,
+      "z": -8912.48,
+      "mark": 11902.210157233627,
+      "routeOffset": 6.730540205961241,
+      "source": "node/4628100200"
+    },
+    {
+      "id": "navigation-new",
+      "name": "新导航架",
+      "x": 3725.629999999999,
+      "z": -9319.76,
+      "mark": 12623.619553076094,
+      "routeOffset": 44.18169975898058,
+      "source": "node/9164450837"
+    },
+    {
+      "id": "aoshan",
+      "name": "鳌山",
+      "x": 3365.0099999999984,
+      "z": -9096.91,
+      "mark": 12203.772252282255,
+      "routeOffset": 14.084290500490336,
+      "source": "node/4076389540"
+    },
+    {
+      "id": "aotou",
+      "name": "鳌头",
+      "x": 4248.26,
+      "z": -10034.96,
+      "mark": 13145.461947189408,
+      "routeOffset": 701.7462006309687,
+      "source": "node/9164338504"
+    },
+    {
+      "id": "west-ridge",
+      "name": "西跑马梁",
+      "x": 4909.469999999999,
+      "z": -9280.82,
+      "mark": 13816.452416709235,
+      "routeOffset": 0.0038101490534636177,
+      "source": "way/199946470"
+    },
+    {
+      "id": "yaowangmiao",
+      "name": "药王庙",
+      "x": 6543.860000000001,
+      "z": -8433.32,
+      "mark": 15725.114505289535,
+      "routeOffset": 24.15430810435364,
+      "source": "node/3793735395"
+    },
+    {
+      "id": "yaowang-camp",
+      "name": "药王庙营地",
+      "x": 6587.15,
+      "z": -8388.32,
+      "mark": 15773.533541624754,
+      "routeOffset": 58.542133627455335,
+      "source": "node/4627960684"
+    },
+    {
+      "id": "maijiling",
+      "name": "麦秸岭路段",
+      "x": 7223.549999999999,
+      "z": -7960.66,
+      "mark": 16612.496089293898,
+      "routeOffset": 0.002768131912773762,
+      "source": "way/468270817"
+    },
+    {
+      "id": "qiaomailiang",
+      "name": "荞麦梁",
+      "x": 9065.41,
+      "z": -7436.65,
+      "mark": 18584.047078948377,
+      "routeOffset": 99.78156521983914,
+      "source": "node/3793744037"
+    },
+    {
+      "id": "shuiwozi",
+      "name": "水窝子营地",
+      "x": 9980.31,
+      "z": -7408.33,
+      "mark": 19586.811100477367,
+      "routeOffset": 55.073285385377005,
+      "source": "node/3793750762"
+    },
+    {
+      "id": "shuiwozi-spring",
+      "name": "水窝子水源营地",
+      "x": 10444.17,
+      "z": -7337.73,
+      "mark": 20332.13301144433,
+      "routeOffset": 4.40853288792445,
+      "source": "node/4076387343"
+    },
+    {
+      "id": "feijiliang",
+      "name": "飞机梁",
+      "x": 11015.42,
+      "z": -7811.9,
+      "mark": 21373.85440282069,
+      "routeOffset": 45.57683534171325,
+      "source": "node/3793763364"
+    },
+    {
+      "id": "liang1",
+      "name": "梁1",
+      "x": 12911.369999999999,
+      "z": -9544.18,
+      "mark": 24348.596750956072,
+      "routeOffset": 0.00478058622878665,
+      "source": "way/468270821"
+    },
+    {
+      "id": "liang2",
+      "name": "梁2",
+      "x": 14493.76,
+      "z": -10231.34,
+      "mark": 26229.393509706963,
+      "routeOffset": 0.007968300389985047,
+      "source": "way/468311331"
+    },
+    {
+      "id": "liang3",
+      "name": "梁3",
+      "x": 15686.35,
+      "z": -10344.23,
+      "mark": 27829.327273514096,
+      "routeOffset": 0.0014694894710564218,
+      "source": "way/468270820"
+    },
+    {
+      "id": "camp2800",
+      "name": "2800营地",
+      "x": 17089.41,
+      "z": -9913.03,
+      "mark": 29565.305375702366,
+      "routeOffset": 43.707253402611535,
+      "source": "node/3793763365"
+    },
+    {
+      "id": "spring2800",
+      "name": "2800水源",
+      "x": 17097.75,
+      "z": -9941.77,
+      "mark": 29565.305375702366,
+      "routeOffset": 71.72111544029532,
+      "source": "node/4290039370"
+    },
+    {
+      "id": "nantian-camp",
+      "name": "南天门营地",
+      "x": 19058.32,
+      "z": -10401.59,
+      "mark": 31882.7073919329,
+      "routeOffset": 0.9187911602935024,
+      "source": "node/9164338505"
+    },
+    {
+      "id": "nantian-spring",
+      "name": "南天门季节水源",
+      "x": 19029.66,
+      "z": -10386.16,
+      "mark": 31845.50872823097,
+      "routeOffset": 3.426237839254847,
+      "source": "node/4627959638"
+    },
+    {
+      "id": "pyramid",
+      "name": "金字塔",
+      "x": 19601.71,
+      "z": -10951.3,
+      "mark": 32708.621172042363,
+      "routeOffset": 18.397755754476204,
+      "source": "node/4628464303"
+    },
+    {
+      "id": "pyramid-pass",
+      "name": "金字塔垭口",
+      "x": 20839.25,
+      "z": -11411.89,
+      "mark": 34177.7765674398,
+      "routeOffset": 5.4417310328848725,
+      "source": "node/4628974627"
+    },
+    {
+      "id": "tower1",
+      "name": "塔1",
+      "x": 20886.42,
+      "z": -11524.55,
+      "mark": 34305.73841359508,
+      "routeOffset": 0,
+      "source": "node/4628464300"
+    },
+    {
+      "id": "tower2",
+      "name": "塔2",
+      "x": 22588.489999999998,
+      "z": -11502.25,
+      "mark": 36170.649226241585,
+      "routeOffset": 41.848515269206125,
+      "source": "node/4628464301"
+    },
+    {
+      "id": "tower3",
+      "name": "塔3",
+      "x": 23702.12,
+      "z": -10617.369999999999,
+      "mark": 37537.144030337746,
+      "routeOffset": 167.7082317471354,
+      "source": "node/4628464302"
+    },
+    {
+      "id": "xiyuan-pass",
+      "name": "西塬垭口",
+      "x": 24911.03,
+      "z": -10879.01,
+      "mark": 38852.50169682903,
+      "routeOffset": 2.575286391840082,
+      "source": "node/9164450841"
+    },
+    {
+      "id": "xiyuan-camp",
+      "name": "西塬营地",
+      "x": 25219.93,
+      "z": -10875.35,
+      "mark": 39154.47832946738,
+      "routeOffset": 25.95626314445078,
+      "source": "node/3793781958"
+    },
+    {
+      "id": "xiyuan-spring",
+      "name": "西塬季节水源",
+      "x": 25202.83,
+      "z": -10942.84,
+      "mark": 39164.573224393826,
+      "routeOffset": 42.300130023439955,
+      "source": "node/4290039369"
+    },
+    {
+      "id": "nine-stone-seas",
+      "name": "九层石海",
+      "x": 25821.4,
+      "z": -10979.86,
+      "mark": 39802.53402880918,
+      "routeOffset": 0.0058393181703670785,
+      "source": "way/468270819"
+    },
+    {
+      "id": "taibailiang",
+      "name": "太白梁",
+      "x": 26241.43,
+      "z": -11013.66,
+      "mark": 40264.98920514758,
+      "routeOffset": 9.512991574501376,
+      "source": "node/3793780955"
+    },
+    {
+      "id": "laobian",
+      "name": "老边墓",
+      "x": 27735.33,
+      "z": -9684.94,
+      "mark": 42640.29777378961,
+      "routeOffset": 40.99068484951474,
+      "source": "node/9164450842"
+    },
+    {
+      "id": "dashihe",
+      "name": "大石河",
+      "x": 28374.989999999998,
+      "z": -9381.49,
+      "mark": 43392.60977576792,
+      "routeOffset": 44.229905836558295,
+      "source": "node/4076388954"
+    },
+    {
+      "id": "dongyuan-camp",
+      "name": "东塬营地",
+      "x": 28568.14,
+      "z": -9438.78,
+      "mark": 43587.145069966056,
+      "routeOffset": 11.67305015837781,
+      "source": "node/9164450843"
+    },
+    {
+      "id": "wanxianzhen",
+      "name": "万仙阵",
+      "x": 30066.86,
+      "z": -9685.619999999999,
+      "mark": 45168.55473311742,
+      "routeOffset": 12.19738638484413,
+      "source": "node/4076388937"
+    },
+    {
+      "id": "leigongmiao",
+      "name": "雷公庙遗址",
+      "x": 30756.870000000003,
+      "z": -9493.26,
+      "mark": 45937.68356076964,
+      "routeOffset": 5.596191669267183,
+      "source": "node/4076389538"
+    },
+    {
+      "id": "east-ridge",
+      "name": "东跑马梁",
+      "x": 33775.13,
+      "z": -7418.69,
+      "mark": 49781.326382996085,
+      "routeOffset": 0.0003699707694139263,
+      "source": "way/468360928"
+    },
+    {
+      "id": "sanguandian",
+      "name": "三官殿峰",
+      "x": 34132.55,
+      "z": -7266.57,
+      "mark": 50184.298741680344,
+      "routeOffset": 51.36549245299371,
+      "source": "node/4631429620"
+    },
+    {
+      "id": "eryehai",
+      "name": "二爷海",
+      "x": 34778.55,
+      "z": -6921.24,
+      "mark": 50827.99117844792,
+      "routeOffset": 253.91210309869467,
+      "source": "way/334815158"
+    },
+    {
+      "id": "baxiantai",
+      "name": "拔仙台",
+      "x": 35076.85,
+      "z": -6680.8099999999995,
+      "mark": 51456.696965029674,
+      "routeOffset": 457.75169906839244,
+      "source": "node/4631429623"
+    },
+    {
+      "id": "dayehai",
+      "name": "大爷海",
+      "x": 34658.08,
+      "z": -6402.85,
+      "mark": 51395.381906169285,
+      "routeOffset": 2.5423658406536096,
+      "source": "way/334814966"
+    }
+  ],
+  "modeledSites": {
+    "penjingyuan": {
+      "batches": 21,
+      "triangles": 516220
+    },
+    "penjing-camp": {
+      "batches": 16,
+      "triangles": 282424
+    },
+    "baiqimiao": {
+      "batches": 8,
+      "triangles": 82247
+    },
+    "navigation-old": {
+      "batches": 2,
+      "triangles": 28528
+    },
+    "navigation-new": {
+      "batches": 1,
+      "triangles": 10634
+    },
+    "aotou": {
+      "batches": 5,
+      "triangles": 163056
+    },
+    "yaowangmiao": {
+      "batches": 5,
+      "triangles": 132568
+    },
+    "shuiwozi-spring": {
+      "batches": 3,
+      "triangles": 13354
+    },
+    "camp2800": {
+      "batches": 4,
+      "triangles": 19562
+    },
+    "nantian-spring": {
+      "batches": 3,
+      "triangles": 13354
+    },
+    "xiyuan-spring": {
+      "batches": 3,
+      "triangles": 30950
+    },
+    "wanxianzhen": {
+      "batches": 3,
+      "triangles": 26000
+    },
+    "leigongmiao": {
+      "batches": 4,
+      "triangles": 29184
+    },
+    "baxiantai": {
+      "batches": 25,
+      "triangles": 214847
+    },
+    "dayehai": {
+      "batches": 54,
+      "triangles": 418806
+    },
+    "eryehai": {
+      "batches": 41,
+      "triangles": 75412
+    },
+    "dashihe": {
+      "batches": 2,
+      "triangles": 1544
+    },
+    "laobian": {
+      "batches": 1,
+      "triangles": 1144
+    },
+    "feijiliang": {
+      "batches": 1,
+      "triangles": 2304
+    }
+  },
+  "sourceSha256": {
+    "osm": "94fba290166da957a10468dceace1609ce2ceea1e646a8cfe21a4bbf099d9ce0",
+    "dem": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
+    "tangkou": "cf6009c15bcb0042ff99220defa9cecbe2ea39c516325b130121db63022734bd"
+  },
+  "runtime": {
+    "aotai-wide.lwg": "2ceed5781e43f49abc0a7b83a8cdb51a160d3d8a4b8a5e082fba62fcd65ba773",
+    "aotai-upper.lwa": "b3f6c9555688fb6f6f1b85b4fa25c1d1926dfee6f43431da64418e6133c9d36b",
+    "aotai-landmarks.lsm": "934f97e9e286a1446687041c889e052360ce3b78d03c12fa1c65655f384af4d8",
+    "aotai-collision.lwc": "9e906abf40c66036b39f078f5cff219b1fde88ebfdbc31e2a29d67c3abfb972c"
+  }
+}

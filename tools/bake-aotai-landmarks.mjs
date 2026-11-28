@@ -1,0 +1,362 @@
+// Convert the source project's hand-authored, photo-oriented scene meshes.
+// No photos, textures from reference photos, or Babylon runtime are packaged.
+export function bakeLandmarks(src,world,origin,sites,ground) {
+    const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14 };
+    const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
+    const rock=(v=.5)=>tint([155,157,146],'stone',.80+v*.30);
+    const wood=(v=.5)=>tint([127,107,78],'wood',.75+v*.38);
+    const water=tint([57,111,117],'water');
+    const f=(g,n,k)=>g.colors?.[n*4+k]??0;
+    const woodPlant=(g,n)=>{
+        const tag=f(g,n,0);
+        if(tag===0)return tint([105,87,66],'wood',.85+f(g,n,3)*.2);
+        if(tag===1)return tint([165,153,128],'wood',.85+f(g,n,3)*.2);
+        if(tag===2||tag===7)return tint([69,105,44],'foliage',.70+f(g,n,3)*.3);
+        return tint([84,117,50],'grass',.80+f(g,n,3)*.25);
+    };
+    const chunks=[];
+    const info={};
+    const collision=new Map();
+    function solidTriangle(a,b,c){
+        const ax=a[0]-origin[0],az=a[2]-origin[2];
+        const bx=b[0]-a[0],bz=b[2]-a[2],cx=c[0]-a[0],cz=c[2]-a[2];
+        const den=bx*cz-bz*cx;
+        if(Math.abs(den)<1e-6)return;
+        const x0=Math.floor(2*(ax+Math.min(0,bx,cx))),x1=Math.floor(2*(ax+Math.max(0,bx,cx)));
+        const z0=Math.floor(2*(az+Math.min(0,bz,cz))),z1=Math.floor(2*(az+Math.max(0,bz,cz)));
+        for(let z=z0;z<=z1;z++)for(let x=x0;x<=x1;x++){
+            const xx=(x+.5)*.5-ax,zz=(z+.5)*.5-az;
+            const u=(xx*cz-zz*cx)/den,v=(bx*zz-bz*xx)/den;
+            if(u<-.035||v<-.035||u+v>1.035)continue;
+            const y=Math.round(16*(a[1]-origin[1]+(b[1]-a[1])*u+(c[1]-a[1])*v));
+            if(!Number.isInteger(y)||y<=-32768||y>32767)throw Error('Invalid collision height');
+            const rx=Math.floor(x/16),rz=Math.floor(z/16),k=rz*16384+rx;
+            let cell=collision.get(k);
+            if(!cell){
+                cell={x:rx,z:rz,heights:new Int16Array(256).fill(-32768)};
+                collision.set(k,cell);
+            }
+            const i=(z-rz*16)*16+x-rx*16;
+            cell.heights[i]=Math.max(cell.heights[i],y);
+        }
+    }
+    const tagGeo=(id,g,color,options={})=>{
+        if(!g?.indices.length)return;
+        if(options.cell){
+            const bins=new Map(),size=options.cell,p=g.positions;
+            for(let k=0;k<g.indices.length;k+=3){
+                const a=3*g.indices[k],b=3*g.indices[k+1],c=3*g.indices[k+2];
+                const x=Math.floor((p[a]+p[b]+p[c])/(3*size)),z=Math.floor((p[a+2]+p[b+2]+p[c+2])/(3*size));
+                const key=x+':'+z;
+                const bin=bins.get(key)??{site:{x:(x+.5)*size-origin[0],z:(z+.5)*size-origin[2]},indices:[]};
+                bin.indices.push(g.indices[k],g.indices[k+1],g.indices[k+2]);bins.set(key,bin);
+            }
+            for(const bin of bins.values())tagGeo(id,{...g,indices:bin.indices},color,{...options,cell:0,site:bin.site});
+            return;
+        }
+        const {x,z}=options.site??sites.find(p=>p.id===id);
+        const y=Math.round(ground(x+origin[0],z+origin[2])-origin[1]);
+        const wx=x+origin[0],wz=z+origin[2],wy=y+origin[1];
+        const adapt=options.transform??((p,n)=>[p,n]);
+        const flag=options.water?1:0;
+        let remap=new Map(),points=[],faces=[],loX=Infinity,loZ=Infinity,hiX=-Infinity,hiZ=-Infinity;
+        function commit(){
+            if(!faces.length)return;
+            const b=Buffer.alloc(points.length*12+faces.length*2);
+            for(const [i,[p,n,rgba]] of points.entries()){
+                for(let k=0;k<3;k++){
+                    const q=Math.round((p[k]-[wx,wy,wz][k])*32);
+                    if(!Number.isInteger(q)||q< -32768||q>32767)throw Error('Vertex outside '+id+' '+p.join(','));
+                    b.writeInt16LE(q,i*12+k*2);
+                }
+                const denom=Math.abs(n[0])+Math.abs(n[1])+Math.abs(n[2]);
+                let a=denom>1e-6?n[0]/denom:0,c=denom>1e-6?n[2]/denom:0;
+                if(n[1]<0)[a,c]=[(1-Math.abs(c))*(a<0?-1:1),(1-Math.abs(a))*(c<0?-1:1)];
+                b.writeInt8(Math.round(a*127),i*12+6);b.writeInt8(Math.round(c*127),i*12+7);
+                for(let k=0;k<4;k++)b.writeUInt8(rgba[k],i*12+8+k);
+            }
+            for(const [i,value] of faces.entries())b.writeUInt16LE(value,points.length*12+i*2);
+            if(!flag&&!options.noCollision)for(let i=0;i<faces.length;i+=3){
+                const a=points[faces[i]],b=points[faces[i+1]],c=points[faces[i+2]];
+                if(a[2][3]===material.foliage||a[2][3]===material.grass)continue;
+                solidTriangle(a[0],b[0],c[0]);
+            }
+            const radius=Math.max(4,Math.hypot(Math.max(wx-loX,hiX-wx),Math.max(wz-loZ,hiZ-wz)));
+            chunks.push({x,z,y,radius,b,n:points.length,m:faces.length,flag});
+            info[id]??={batches:0,triangles:0};
+            info[id].batches++;info[id].triangles+=faces.length/3;
+            remap=new Map();points=[];faces=[];loX=loZ=Infinity;hiX=hiZ=-Infinity;
+        }
+        for(let i=0;i<g.indices.length;i+=3){
+            if(faces.length>=99000||points.length>=35000)commit();
+            for(let j=0;j<3;j++){
+                const k=g.indices[i+j];
+                let index=remap.get(k);
+                if(index===undefined){
+                    index=points.length;remap.set(k,index);
+                    const [p,n]=adapt(Array.from(g.positions.slice(k*3,k*3+3)),Array.from(g.normals.slice(k*3,k*3+3)));
+                    if(p.some(v=>!Number.isFinite(v))||n.some(v=>!Number.isFinite(v)))throw Error('Invalid model '+id);
+                    loX=Math.min(loX,p[0]);hiX=Math.max(hiX,p[0]);loZ=Math.min(loZ,p[2]);hiZ=Math.max(hiZ,p[2]);
+                    points.push([p,n,color(g,k)]);
+                }
+                faces.push(index);
+            }
+        }
+        commit();
+    };
+    const springs=(id,g,palette=(_,i)=>rock(f(g.rocks,i,1)))=>{
+        tagGeo(id,g.rocks,palette);
+        tagGeo(id,g.water,()=>water,{water:true});
+        tagGeo(id,g.outlet,()=>water,{water:true});
+    };
+    const transformPlant=(p,n,t,y)=>{
+        const c=Math.cos(t.yaw),s=Math.sin(t.yaw);
+        return [[t.x+(p[0]*c-p[2]*s)*t.scale,y+p[1]*t.scale,t.z+(p[0]*s+p[2]*c)*t.scale],
+            [n[0]*c-n[2]*s,n[1],n[0]*s+n[2]*c]];
+    };
+    const merge=(parts)=>{
+        const out={positions:[],normals:[],colors:[],indices:[]};
+        for(const {mesh,transform} of parts){
+            const base=out.positions.length/3;
+            for(let i=0;i<mesh.positions.length;i+=3){
+                const [p,n]=transform(Array.from(mesh.positions.slice(i,i+3)),Array.from(mesh.normals.slice(i,i+3)));
+                out.positions.push(...p);out.normals.push(...n);
+                out.colors.push(...mesh.colors.slice(i/3*4,i/3*4+4));
+            }
+            for(const i of mesh.indices)out.indices.push(i+base);
+        }
+        return out;
+    };
+    const sourcePlants=src.penjingPlants(world.trails,true);
+    for(const id of ['penjingyuan','penjing-camp']){
+        const site=sites.find(p=>p.id===id);
+        const distance=p=>Math.hypot(p.x-site.x-origin[0],p.z-site.z-origin[2]);
+        const nearby=sourcePlants.filter(p=>distance(p)<(id==='penjingyuan'?88:72))
+            .sort((a,b)=>distance(a)-distance(b));
+        // A batch ordered by model index selected only dead trunks. Keep the
+        // source composition of bare forks, live firs and low meadow growth.
+        const plants=[
+            ...nearby.filter(p=>p.model===0),
+            ...nearby.filter(p=>p.model>=1&&p.model<=6).slice(0,23),
+            ...nearby.filter(p=>p.model>=7&&p.model<=10).slice(0,34),
+            ...nearby.filter(p=>p.model>=11).slice(0,27),
+        ];
+        tagGeo(id,merge(plants.map(t=>{
+            const y=ground(t.x,t.z),lod=t.model===0?0:distance(t)<32&&t.model<=10?1:2;
+            const mesh=src.penjingModel(t.model,lod,true,lod===2&&t.model>=7);
+            return {mesh,transform:(p,n)=>transformPlant(p,n,t,y)};
+        })),woodPlant,{noCollision:true,cell:40});
+    }
+    const bq=src.baiqiGeometry(ground,true).stone;
+    tagGeo('baiqimiao',bq,(g,i)=>f(g,i,0)>1.5?tint([193,190,167],'stone',1.09):rock(f(g,i,1)));
+    for(const [i,site] of src.NAVIGATION_SITES.entries()){
+        const g=src.navigationGeometry(site,ground,true);
+        const id=i===0?'navigation-old':'navigation-new';
+        // Original masks use area-specific material IDs (not RGB).
+        tagGeo(id,g.structure,(g,n)=>{
+            const tag=f(g,n,0),v=f(g,n,1);
+            if(tag===1)return wood(.57);
+            if(tag===2)return tint([159,171,171],'metal');
+            if(tag===3)return tint([115,116,106],'stone');
+            if(tag===4)return tint(v<.5?[155,35,22]:[207,160,33],'paint');
+            if(tag===5)return tint([30,58,86],'metal');
+            if(tag===6)return tint([105,115,110],'metal');
+            if(tag===8)return tint([204,189,155],'wood');
+            return rock(v);
+        });
+    }
+    tagGeo('aotou',src.aotouGeometry(ground,true).rocks,(g,i)=>rock(f(g,i,1)));
+    tagGeo('yaowangmiao',src.yaowangGeometry(ground,true).rocks,(g,i)=>{
+        const tag=f(g,i,0);
+        return tag===3?tint([52,45,35],'stone'):tag>3?wood(.05):tint([156,153,132],'stone',.82+f(g,i,1)*.34);
+    });
+    springs('shuiwozi-spring',src.shuiGeometry(ground,true));
+    springs('camp2800',src.camp2800Geometry(ground,true));
+    springs('nantian-spring',src.nantianGeometry(ground,true));
+    springs('xiyuan-spring',src.xiyuanGeometry(ground,true),(g,i)=>{
+        const id=f(g,i,0),detail=f(g,i,1);
+        // The site generator shares a batch for the spring and the
+        // photograph's fallen fir, wood and dented metal basin.
+        if(id===6)return tint([156,145,121],'wood',.79+detail*.42);
+        if(id===7)return tint([130,140,143],'metal',.73+detail*.43);
+        return rock(detail);
+    });
+    for(const [id,name] of [['wanxianzhen','cairns'],['leigongmiao','ruin']]){
+        const g=src.buildWanxianGeometry(name,{heightAt:ground},true);
+        tagGeo(id,g.rock[1],(g,i)=>tint([f(g,i,0)*220,f(g,i,1)*220,f(g,i,2)*215],'stone'));
+        tagGeo(id,g.wood?.[1],(g,i)=>wood(f(g,i,1)));
+    }
+    tagGeo('baxiantai',src.baxiantaiGeometry(ground,true).stone,(g,i)=>rock(f(g,i,1)),{cell:72});
+    for(const [id,place,shape] of [['dayehai',src.DAYEHAI,src.lakeSurfaceGeometry()],
+        ['eryehai',src.ERYEHAI,src.eryehaiLakeGeometry()]]){
+        tagGeo(id,shape,()=>water,{water:true,
+            transform:(p,n)=>[[p[0]+place.x,place.level+.025,p[2]+place.z],n]});
+    }
+    tagGeo('eryehai',src.eryehaiStoneGeometry(ground,true),(g,i)=>rock(f(g,i,1)),{cell:72});
+    tagGeo('sanguandian',src.sanguandianStoneGeometry(ground,true),(g,i)=>rock(f(g,i,1)),{cell:72});
+    tagGeo('dayehai',src.shoreRubbleGeometry(ground,true),(g,i)=>rock(f(g,i,3) * (.55+.45*f(g,i,2))),{cell:56});
+    buildLakeBuildings();
+    buildRiverSites();
+    buildFeijiMemorial();
+
+    function buildLakeBuildings() {
+        const parts=[];
+        for(const h of src.DAYEHAI_HUTS){
+            const b=new src.SiteMeshBuilder({x:0,z:0,base:0});
+            const walls=tint([207,209,195],'paint'),roof=tint([47,111,159],'metal'),
+                metal=tint([108,126,126],'metal'),window=tint([43,61,64],'metal'),stone=rock(.56);
+            b.box(0,-.20,0,h.width+.46,.51,h.depth+.6,stone);
+            b.box(0,h.height/2,0,h.width,h.height,h.depth,walls);
+            const rise=.94,half=h.depth*.5;
+            const roofY=h.height+rise;
+            for(const side of [-1,1]){
+                const bottom=side*(half+.30),eave=h.height-.06;
+                const w=h.width*.5+.31;
+                b.quad([-w,roofY,0],[-w,eave,bottom],[w,eave,bottom],[w,roofY,0],roof);
+                for(let x=-w+.12;x<w-.10;x+=.54)
+                    b.tube([[x,roofY+.014,0],[x,eave+.028,bottom]],.013,tint([67,126,164],'metal'),4);
+                for(let x=-h.width*.5+1.35;x<h.width*.5-.7;x+=2.65){
+                    b.box(x,1.52,side*(half+.021),1.17,1.15,.045,metal);
+                    b.box(x,1.52,side*(half+.052),1.04,1.02,.025,window);
+                    b.box(x,1.52,side*(half+.069),.04,1.04,.018,metal);
+                }
+                b.triangle([side*h.width*.5,h.height,-half],[side*h.width*.5,h.height,half],
+                    [side*h.width*.5,roofY,0],walls);
+            }
+            b.box(h.width*.5-1.1,1.02,-half-.06,1.22,2.04,.089,metal);
+            b.box(0,roofY+.039,0,h.width+.63,.049,.15,roof);
+            const c=Math.cos(h.yaw),s=Math.sin(h.yaw);
+            parts.push({mesh:b.finish(),transform:(p,n)=>[
+                [h.x+p[0]*c+p[2]*s,h.floor+p[1],h.z+p[2]*c-p[0]*s],
+                [n[0]*c+n[2]*s,n[1],n[2]*c-n[0]*s]
+            ]});
+        }
+        const x=14790.1,z=1158.9,y=ground(x,z);
+        const shelter=new src.SiteMeshBuilder({x,z,base:y});
+        for(const side of [-1,1]){
+            for(let i=0;i<7;i++)for(let j=0;j<7;j++){
+                const height=.33+(j%2)*.018,dx=-2.83+.94*j+(i%2)*.10;
+                if(side===-1&&i<6&&Math.abs(dx)<.83)continue;
+                shelter.stone(dx,.02+i*.34,side*3.88,.97,height,.42,rock(shelter.rand()),0,true);
+                shelter.stone(side*3.05,.02+i*.34,-3.44+j*1.13,.43,height,1.13,rock(shelter.rand()),0,true);
+            }
+            for(let row=0;row<12;row++)for(let i=0;i<8;i++){
+                const u=-3.23+i*.88,zz=side*row*.36;
+                shelter.box(u,3.50-row*.117,zz,.91,.12,.50,tint([81,85,82],'stone',.78+shelter.rand()*.35));
+            }
+        }
+        shelter.box(0,.93,-3.86,1.15,1.87,.06,wood(.14));
+        parts.push({mesh:shelter.finish(),transform:(p,n)=>[p,n]});
+        const shades=[[172,67,41],[188,145,52],[88,119,126],[78,114,107],[172,128,47]];
+        for(const t of src.DAYEHAI_CAMP_SITES){
+            const y=ground(t.x,t.z);
+            const dx=(ground(t.x+1,t.z)-ground(t.x-1,t.z))*.5,dz=(ground(t.x,t.z+1)-ground(t.x,t.z-1))*.5;
+            if(Math.hypot(dx,dz)>.25)continue;
+            const b=new src.SiteMeshBuilder({x:t.x,z:t.z,base:y});
+            const c=Math.cos(t.heading),s=Math.sin(t.heading);
+            function tent(a,u){
+                const q=Math.cos(a)*1.15*Math.sin(u),v=Math.cos(u)*1.5;
+                return [(q*c-v*s)*t.scale,(Math.sin(a)*Math.sin(u)*1.36+.04)*t.scale,(q*s+v*c)*t.scale];
+            }
+            for(let j=0;j<18;j++)for(let i=0;i<24;i++){
+                const a=i/24*Math.PI,beta=j/18*Math.PI,da=Math.PI/24,du=Math.PI/18;
+                const color=tint(shades[t.color%shades.length],'paint',
+                    j<4&&i>8&&i<15?.40:1-.11*Math.cos(a)**2);
+                b.quad(tent(a,beta),tent(a+da,beta),tent(a+da,beta+du),tent(a,beta+du),color);
+            }
+            parts.push({mesh:b.finish(),transform:(p,n)=>[p,n]});
+        }
+        tagGeo('dayehai',merge(parts),(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)));
+    }
+    function buildFeijiMemorial() {
+        // Historic photos show a narrow metal tablet rising out of a rough
+        // cairn; there is no plinth, wooden signboard, or modern monument wall.
+        const site=sites.find(p=>p.id==='feijiliang');
+        const x=site.x+origin[0],z=site.z+origin[2],base=ground(x,z);
+        const b=new src.SiteMeshBuilder({x,z,base});
+        for(let tier=0;tier<5;tier++){
+            const count=13-tier*2;
+            for(let i=0;i<count;i++){
+                const phase=i/count*Math.PI*2+tier*.98+b.rand()*.49;
+                const radius=(1.17-tier*.205)*(.68+b.rand()*.45);
+                const u=Math.cos(phase)*radius,v=Math.sin(phase)*radius;
+                const y=ground(x+u,z+v)-base+tier*.155+.08*b.rand();
+                const width=.33+.39*b.rand();
+                b.stone(u,y,v,width,.16+.16*b.rand(),width*(.68+.31*b.rand()),
+                    rock(.25+.65*b.rand()),phase+b.rand(),false);
+            }
+        }
+        b.box(0,.93,-.13,.26,1.08,.045,tint([137,139,129],'metal',.91));
+        // The portable rock pack uses centimetre-scale positions. Do not
+        // substitute fake glyphs for the fine inscription at that precision.
+        tagGeo('feijiliang',b.finish(),(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)));
+    }
+    function buildRiverSites() {
+        const river=sites.find(p=>p.id==='dashihe'),grave=sites.find(p=>p.id==='laobian');
+        for(const [id,p] of [['dashihe',river],['laobian',grave]]){
+            const x=p.x+origin[0],z=p.z+origin[2],h=ground(x,z);
+            const builder=new src.SiteMeshBuilder({x,z,base:h});
+            if(id==='laobian'){
+                // 云天's credited photograph: a rough timber crosspiece,
+                // weathered ribbons and scattered stones. No readable text.
+                const bark=wood(.91);
+                builder.tube([[0,-.13,0],[.03,.83,.01],[.10,1.74,-.05],[.17,2.65,.02],[.20,3.04,-.03]],.095,bark,11);
+                builder.tube([[-.49,2.85,-.03],[.18,2.88,.02],[.64,2.83,.09]],.052,bark,11);
+                builder.tube([[-.02,1.46,0],[-.34,1.70,-.08],[-.51,1.84,-.12]],.031,bark,8);
+                const ribbons=[[[153,61,56],1.66,.13,.04],[[171,161,105],1.48,-.06,-.03],
+                    [[64,94,110],1.93,.18,.02],[[187,181,168],1.76,.02,-.04],[[120,66,74],2.08,.24,.06]];
+                for(const [i,[rgb,y,dx,dz]] of ribbons.entries()){
+                    const strip=(t,s)=>{
+                        const wind=.08*Math.sin(t*7+i*1.3)*t;
+                        return [dx+t*(.32+i*.08),y-t*(.22+i*.015)+wind+s*.034*(1-t*.35),dz+t*(.18+wind)];
+                    };
+                    for(let j=0;j<8;j++){
+                        const a=j/8,b=(j+1)/8;
+                        builder.quad(strip(a,-1),strip(a,1),strip(b,1),strip(b,-1),tint(rgb,'paint'));
+                    }
+                }
+                for(let i=0;i<17;i++){
+                    const a=i*2.399,r=.4+builder.rand()*1.2,u=Math.cos(a)*r,v=Math.sin(a)*r;
+                    const size=.16+builder.rand()*.24;
+                    builder.stone(u,ground(x+u,z+v)-h+size*.08,v,size,size*.6,size*.9,rock(builder.rand()),a,true);
+                }
+                builder.stone(-1.46,ground(x-1.46,z+.48)-h+.28,.48,1.03,.57,.83,rock(.63),.21);
+            }else{
+                for(let i=0;i<25;i++){
+                    const u=(builder.rand()-.5)*5,v=(builder.rand()-.5)*3;
+                    const r=.22+builder.rand()*.74;
+                    builder.stone(u,ground(x+u,z+v)-h+r*.11,v,r,r*.55,r*.72,rock(builder.rand()),builder.rand()*6.28);
+                }
+                const basin=new src.SiteMeshBuilder({x,z,base:h});
+                for(let j=0;j<16;j++){
+                    const a=j/16*Math.PI*2,b=(j+1)/16*Math.PI*2;
+                    basin.triangle([0,.04,0],[Math.cos(a)*.58,.04,Math.sin(a)*.36],
+                        [Math.cos(b)*.58,.04,Math.sin(b)*.36],water);
+                }
+                tagGeo(id,basin.finish(),()=>water,{water:true});
+            }
+            tagGeo(id,builder.finish(),(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)));
+        }
+    }
+    if(!chunks.length||chunks.length>512)throw Error('Too many site batches');
+    const head=Buffer.alloc(16+chunks.length*32);
+    head.write('LSM1');head.writeUInt32LE(chunks.length,4);
+    let offset=head.length;
+    for(const [i,c] of chunks.entries()){
+        const p=16+i*32;
+        for(const [j,value] of [c.n,c.m,offset,c.flag].entries())head.writeUInt32LE(value,p+j*4);
+        for(const [j,value] of [c.x,c.y,c.z,c.radius].entries())head.writeFloatLE(value,p+16+j*4);
+        offset+=c.b.length;
+    }
+    const data=Buffer.concat([head,...chunks.map(c=>c.b)],offset);
+    const solids=[...collision.values()].sort((a,b)=>a.z-b.z||a.x-b.x);
+    const collider=Buffer.alloc(16+solids.length*516);
+    collider.write('LWC1');collider.writeUInt32LE(solids.length,4);
+    for(const [i,patch] of solids.entries()){
+        const at=16+i*516;
+        collider.writeInt16LE(patch.x,at);collider.writeInt16LE(patch.z,at+2);
+        for(let j=0;j<256;j++)collider.writeInt16LE(patch.heights[j],at+4+j*2);
+    }
+    console.log(`Landmark geometry: ${Object.keys(info).length} sites, ${chunks.length} batches, ${(data.length/1048576).toFixed(2)} MiB.`);
+    return {data,info,collider};
+}

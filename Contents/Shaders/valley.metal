@@ -68,6 +68,9 @@ float3 normalFromOct(float2 o) {
 float2 tileUV(float2 uv,float2 tile) {
     return tile*0.5+float2(0.0015)+fract(uv)*0.497;
 }
+float2 scanUV(float2 at,float tile) {
+    return float2(tile*0.5+0.002+fract(at.x)*0.496,0.004+fract(at.y)*0.992);
+}
 vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(0)]]) {
     Varying o;
     float role=round(v.color.a*255.0);
@@ -134,7 +137,9 @@ fragment float4 hikerFragment(HikerVarying o [[stage_in]],texture2d<float> albed
 fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[buffer(0)]],
     constant ShadowData &lightInfo [[buffer(1)]],
     texture2d<float> surfaces [[texture(0)]],sampler surfaceSampler [[sampler(0)]],
-    texture2d<float> occluders [[texture(1)]],sampler shadeSampler [[sampler(1)]]) {
+    texture2d<float> occluders [[texture(1)]],sampler shadeSampler [[sampler(1)]],
+    texture2d<float> rockSurface [[texture(2)]],sampler rockSampler [[sampler(2)]],
+    texture2d<float> reflectedScene [[texture(3)]],sampler reflectedSampler [[sampler(3)]]) {
     float role=o.mat.x;
     if(role>4.5 && role<5.5) {
         return float4(saturate(skyColor(normalize(o.world))),1.0);
@@ -149,6 +154,17 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float nl=max(dot(n,sun),0.0);
     float ambient=0.64+0.29*saturate(n.y);
     float alpha=1.0;
+    float3 stoneScan=float3(.46,.46,.43);
+    float3 lichenScan=stoneScan;
+    if(dist<220.0 && role>8.5 && role<10.5) {
+        // The CCD Metal profile allows resource parameters only on entry points.
+        float3 w=max(abs(n)-0.16,float3(0.0001));
+        w=w*w;w/=w.x+w.y+w.z;
+        stoneScan=rockSurface.sample(rockSampler,scanUV(o.world.zy*0.79,0.0)).rgb*w.x
+            +rockSurface.sample(rockSampler,scanUV(p*0.79,0.0)).rgb*w.y
+            +rockSurface.sample(rockSampler,scanUV(o.world.xy*0.79,0.0)).rgb*w.z;
+        lichenScan=rockSurface.sample(rockSampler,scanUV(p*0.27+1.17,1.0)).rgb;
+    }
     if(role<0.5) {
         float region=hills(p*0.036+33.0);
         float patch=noise2(p*0.98+17.0);
@@ -227,8 +243,77 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         nl=abs(dot(n,sun))*0.51;
     } else if(role<7.5) {
         color*=0.73+0.42*noise2(float2(p.x*35.0+p.y*43.0,o.world.y*1.9));
-    } else if(role>8.5) {
-        ambient=0.62+0.25*max(n.y,0.0);
+    } else if(role>8.5 && role<9.5) {
+        const float broad=hills(p*0.020+17.0);
+        const float tufts=hills(p*.48);
+        const float route=smoothstep(.30,.76,o.color.r+.16*(tufts-.5));
+        const float rock=smoothstep(.29,.76,o.color.g*.78+.31*(1.0-n.y)+.28*(broad-.41));
+        const float green=saturate(.36+tufts*.55+o.color.b*.17);
+        float3 grass=mix(float3(.238,.284,.125),float3(.431,.483,.246),green);
+        float3 flint=mix(float3(.38,.393,.358),float3(.619,.604,.547),broad);
+        float3 path=mix(float3(.412,.365,.285),float3(.58,.551,.469),tufts);
+        if(dist<145) {
+            const float close=1.0-smoothstep(40,145,dist);
+            const float3 stone=mix(stoneScan,lichenScan,.36*tufts);
+            flint=mix(flint,stone*float3(.90,.94,.93),close*.92);
+            const float3 roughGrass=surfaces.sample(surfaceSampler,tileUV(p*.42+.17*tufts,float2(1,1))).rgb;
+            grass=mix(grass,roughGrass*float3(.79,.87,.61),close*.85);
+            path=mix(path,mix(roughGrass*1.13,stone,.71),close*.86);
+        }
+        color=mix(mix(grass,flint,rock),path,route*.78);
+    } else if(role>9.5 && role<10.5) {
+        const float lichen=smoothstep(.44,.72,hills(o.world.xz*.39+7.8))*(.25+.65*max(n.y,0.0));
+        float3 stone=mix(stoneScan,lichenScan,lichen);
+        const float warmth=.82+.22*noise2(o.world.xz*1.2+o.world.y);
+        color=mix(color,stone*color*1.76,1.0-smoothstep(55,220,dist))*warmth;
+    } else if(role>10.5 && role<11.5) {
+        const float3 r=reflect(-v,n);
+        color=color*(.82+.18*noise2(p*5.1))+
+            .16*skyColor(r)+.18*pow(saturate(dot(r,sun)),45.0);
+    } else if(role>11.5 && role<12.5) {
+        const float t=c.eyeTime.w;
+        const float twist=(hills(p*.077+float2(t*.047,0))-.5)*4.2;
+        const float g=p.x*.65+p.y*.37+t*.83+twist;
+        const float h=-p.x*.55+p.y*.96-t*.66+twist*1.63;
+        const float k=p.x*2.35-p.y*1.49+t*1.12-twist;
+        const float ripples=.35+.65*hills(p*.081+float2(0,t*.041));
+        n=normalize(float3(ripples*(.012*cos(g)-.015*cos(h)+.006*cos(k)),1,
+            ripples*(.022*cos(h)+.013*cos(g)-.008*cos(k))));
+        const float3 ray=reflect(-v,n);
+        const float fresnel=.14+.84*pow(1.0-saturate(dot(n,v)),3.5);
+        const float edge=hills(p*.086+39.11);
+        float3 reflection=skyColor(ray);
+        const float2 dayeCenter=float2(34646.013,-6451.348);
+        const float2 eryeCenter=float2(34765.8,-6962.0);
+        const bool daye=length(p-dayeCenter)<150.0;
+        const bool erye=length(p-eryeCenter)<165.0;
+        if(daye||erye) {
+            // The horizon atlas was traced from the actual game terrain and
+            // boulders. Only the sky and ripple normal are evaluated live.
+            // A bounded center correction keeps the nearby ridge oriented
+            // as the observer walks around opposite shores.
+            const float2 center=daye?dayeCenter:eryeCenter;
+            const float2 dir=ray.xz+clamp((p-center)/300.0,-.21,.21);
+            const float az=atan2(dir.x,-dir.y)*.15915494309+.5;
+            const float elevation=atan2(ray.y,length(dir));
+            const float row=saturate((elevation+.035)/.92)*191.0+.5+(daye?0.0:192.0);
+            const float2 uv=float2((az*1023.0+.5)/1024.0,row/384.0);
+            const float4 terrain=reflectedScene.sample(reflectedSampler,uv);
+            reflection=mix(reflection,terrain.rgb,terrain.a);
+        } else {
+            const float horizon=smoothstep(.0,.24,ray.y);
+            reflection=mix(float3(.107,.169,.176),reflection,horizon);
+        }
+        const float3 pool=mix(float3(.026,.075,.124),float3(.054,.136,.172),edge);
+        color=mix(pool,reflection*float3(.58,.68,.78),fresnel)
+            +float3(.64,.71,.67)*pow(saturate(dot(ray,sun)),120.0)*.29;
+        ambient=1;nl=0;alpha=.92+.075*fresnel;
+    } else if(role>12.5 && role<13.5) {
+        const float2 grain=float2(p.x*3.2+p.y*1.7,o.world.y*.55);
+        const float3 sample=surfaces.sample(surfaceSampler,tileUV(grain,float2(0,1))).rgb;
+        color=mix(color,1.06*sample,0.40)*(0.91+0.13*noise2(grain*5.0));
+    } else if(role>13.5) {
+        color*=.94+.11*noise2(float2(p.x*5.5+p.y*3.4,o.world.y*4.5));
     } else {
         ambient=0.98;
     }
@@ -265,7 +350,7 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float3 light=(float3(0.879,0.935,1.0)*ambient*hemi+direct);
     float3 lit=color*light;
     float heightFog=exp(-max(0.0, (o.world.y+13.0))*0.0064);
-    float density=0.00108+heightFog*0.00127;
+    float density=mix(.00108,.00044,smoothstep(1100,1800,o.world.y))+heightFog*0.00127;
     float mist=1.0-exp(-dist*density);
     float3 haze=float3(0.550,0.680,0.758);
     return float4(saturate(mix(lit,haze,mist)),alpha);

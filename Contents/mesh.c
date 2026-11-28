@@ -4,7 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { EARTH=0,STONE=1,BARK=2,LEAVES=3,WATER=4,SKY=5,GRASS=6,WOOD=7,MARK=8 };
+enum { EARTH=0,STONE=1,BARK=2,LEAVES=3,WATER=4,SKY=5,GRASS=6,WOOD=7,MARK=8,
+    ALPINE=9,TINTED_STONE=10,LAKE_WATER=12 };
 enum { VERTEX_LIMIT=2920000, INDEX_LIMIT=7500000 };
 static const float tau=6.28318530718f;
 typedef struct { unsigned char r,g,b; } Color;
@@ -48,7 +49,7 @@ static Vertex vertex(Vec v,Vec n,Color c,int kind,float detail) {
     }
     // The host accepts position / RGBA8 / float2. Reserve alpha as an
     // integer material ID, and use unneeded red for terrain/surface weights.
-    if(kind==EARTH)c.r=(unsigned char)lroundf(clampf(detail,0,1)*255.f);
+    if(kind==EARTH||kind==ALPINE)c.r=(unsigned char)lroundf(clampf(detail,0,1)*255.f);
     if(kind==WATER)c.r=(unsigned char)lroundf(clampf(detail*.5f+.5f,0,1)*255.f);
     return (Vertex){v,{c.r,c.g,c.b,(unsigned char)kind},{x,z}};
 }
@@ -405,9 +406,10 @@ static void low_canopy(Mesh *m,Vec p,Vec along,Vec inward,float trail_y,uint32_t
     }
 }
 static Vertex ground(const Valley *v,float x,float z,int close) {
-    float y=valley_height(v,x,z),e=close?.7f:17.f;
-    float hx=(valley_height(v,x+e,z)-valley_height(v,x-e,z))/(2*e);
-    float hz=(valley_height(v,x,z+e)-valley_height(v,x,z-e))/(2*e);
+    float (*sample)(const Valley *,float,float)=close?valley_height:valley_far_height;
+    float y=sample(v,x,z),e=close?.7f:17.f;
+    float hx=(sample(v,x+e,z)-sample(v,x-e,z))/(2*e);
+    float hz=(sample(v,x,z+e)-sample(v,x,z-e))/(2*e);
     float trail=0,woods=0;
     if(close) {
         float d;Waypoint p=valley_project(v,x,z,&d);
@@ -422,7 +424,7 @@ static void ground_tile(Mesh *m,const Valley *v,float x,float z,int close) {
     for (int j=0;j<=32;++j)for(int i=0;i<=32;++i)cache[j][i]=push(m,ground(v,x+i*step,z+j*step,close));
     for(int j=0;j<32;j++)for(int i=0;i<32;i++) {
         float px=x+i*step+.5f,pz=z+j*step+.5f;
-        if(!close && valley_has_detail(v,px,pz))continue;
+        if(!close && valley_has_lower_detail(v,px,pz))continue;
         unsigned a=cache[j][i],b=cache[j][i+1],c=cache[j+1][i],d=cache[j+1][i+1];
         face(m,a,c,b);face(m,d,b,c);
     }
@@ -754,17 +756,6 @@ static void bounds(Mesh *mesh,Span *s,unsigned first) {
 int mesh_build(Mesh *m,const Valley *v) {
     m->sky=(Span){.first=m->index_count,.count=3};
     flat(m,vec(-1,-1,0),vec(3,-1,0),vec(-1,3,0),rgb(255,255,255),SKY,0);
-    m->far.first=m->index_count;
-    const Height *f=&v->far;
-    for(unsigned j=0;j+32<f->h;j+=32) for(unsigned i=0;i+32<f->w;i+=32) {
-        if(m->far_count>=TILE_LIMIT){m->failed=1;break;}
-        const unsigned start=m->index_count,first=m->used;
-        ground_tile(m,v,f->x+i*32.f,f->z+j*32.f,0);
-        Span *s=&m->far_tiles[m->far_count++];
-        *s=(Span){.first=start,.count=m->index_count-start};
-        bounds(m,s,first);
-    }
-    m->far.count=m->index_count-m->far.first;
     const Height *n=&v->near;
     for(unsigned j=0;j+32<n->h;j+=32) for(unsigned i=0;i+32<n->w;i+=32) {
         if(m->near_count>=TILE_LIMIT){m->failed=1;break;}
@@ -796,10 +787,128 @@ static Vertex extension_vertex(const Valley *v,float x,float z,float mark) {
     const float y=valley_height(v,x,z);
     const float dx=valley_height(v,x+.7f,z)-valley_height(v,x-.7f,z);
     const float dz=valley_height(v,x,z+.7f)-valley_height(v,x,z-.7f);
-    const float meadow=clampf((p.metre-(TRAIL_END_METRE-110.f))/76.f,0,1);
+    const float meadow=clampf((p.metre-(TRAIL_2900_METRE-110.f))/76.f,0,1);
     const float shade=(1.f-on_fire_slope(p.metre))*(1.f-.77f*meadow)*(1.f-clampf((d-42.f)/26.f,0,1));
     const float trail=1.f-clampf((d-p.width*.30f)/1.63f,0,1);
     return vertex(vec(x,y,z),unit(vec(-dx,1.4f,-dz)),rgb(255,123,(int)lroundf(shade*255.f)),EARTH,trail);
+}
+static Vertex ridge_vertex(const Valley *v,float x,float z,float mark,int detail) {
+    float (*sample)(const Valley *,float,float)=detail?valley_height:valley_far_height;
+    const float e=detail?1.0f:17.f,y=sample(v,x,z);
+    const float dx=sample(v,x+e,z)-sample(v,x-e,z),dz=sample(v,x,z+e)-sample(v,x,z-e);
+    const Vec normal=unit(vec(-dx,2*e,-dz));
+    float d=95,trail=0;
+    if(detail){
+        Waypoint p=valley_project_near(v,x,z,mark,160.f,&d);
+        trail=1.f-clampf((d-p.width*.32f)/2.f,0,1);
+    }
+    const float high=clampf((y-1200.f)/440.f,0,1);
+    float rocky=clampf((y-1305.f)/1000.f+(1.f-normal.y)*.75f,0,1);
+    if(detail){
+        const UpperTile *t=valley_upper_tile(v,(int)floorf(x/32),(int)floorf(z/32));
+        if(t)rocky=fmaxf(rocky,.87f*t->talus/255.f);
+    }
+    if(y<1145.f&&x<1800.f)return detail?extension_vertex(v,x,z,mark):ground(v,x,z,0);
+    return vertex(vec(x,y,z),normal,rgb(0,(int)lroundf(rocky*255), (int)lroundf((1-high)*255)),ALPINE,trail);
+}
+static void region_edge(Mesh *m,const Valley *v,float x,float z,int side) {
+    const int dx=side<2?0:1,dz=side<2?1:0;
+    for(int i=0;i<16;i++){
+        const float a=x+2.f*i*dx,b=z+2.f*i*dz,c=a+2.f*dx,d=b+2.f*dz;
+        const Vec a1=vec(a,valley_height(v,a,b),b),b1=vec(c,valley_height(v,c,d),d);
+        const Vec a0=vec(a,fminf(a1.y,valley_far_height(v,a,b))-.25f,b);
+        const Vec b0=vec(c,fminf(b1.y,valley_far_height(v,c,d))-.25f,d);
+        const Color tint=rgb(105,105,93);
+        flat(m,a1,a0,b1,tint,STONE,0);flat(m,b1,a0,b0,tint,STONE,0);
+    }
+}
+int mesh_region_strip(Mesh *m,const Valley *v,int rx,int rz,int detail,int strip) {
+    const float x0=rx*(float)REGION_SIZE,z0=rz*(float)REGION_SIZE;
+    if(x0<v->far.x||z0<v->far.z||x0+REGION_SIZE>v->far.x+(v->far.w-1)*v->far.step||
+        z0+REGION_SIZE>v->far.z+(v->far.h-1)*v->far.step||strip<0||strip>=8)return 0;
+    if(!strip)m->far_count=0;
+    // Independent strips keep every individual command below the host
+    // transport ceiling even beside a lake with many contiguous close tiles.
+    {
+        const unsigned first=m->used,start=m->index_count;
+        unsigned grid[5][33];
+        for(int j=0;j<=4;j++)for(int i=0;i<=32;i++)
+            grid[j][i]=push(m,ridge_vertex(v,x0+i*32.f,z0+(strip*4+j)*32.f,0,0));
+        for(int j=0;j<4;j++)for(int i=0;i<32;i++){
+            const int row=strip*4+j;
+            const float x=x0+i*32.f,z=z0+row*32.f;
+            if(valley_has_lower_detail(v,x+16,z+16))continue;
+            const UpperTile *tile=detail?valley_upper_tile(v,rx*32+i,rz*32+row):NULL;
+            if(!tile){
+                const unsigned a=grid[j][i],b=grid[j][i+1],c=grid[j+1][i],d=grid[j+1][i+1];
+                face(m,a,c,b);face(m,d,b,c);
+                continue;
+            }
+            unsigned detail_grid[17][17];
+            for(int r=0;r<=16;r++)for(int k=0;k<=16;k++)
+                detail_grid[r][k]=push(m,ridge_vertex(v,x+2.f*k,z+2.f*r,tile->mark,1));
+            for(int r=0;r<16;r++)for(int k=0;k<16;k++){
+                const unsigned a=detail_grid[r][k],b=detail_grid[r][k+1],c=detail_grid[r+1][k],d=detail_grid[r+1][k+1];
+                face(m,a,c,b);face(m,d,b,c);
+            }
+            if(i==0)region_edge(m,v,x,z,0);
+            if(i==31)region_edge(m,v,x+32,z,1);
+            if(row==0)region_edge(m,v,x,z,2);
+            if(row==31)region_edge(m,v,x,z+32,3);
+        }
+        Span *s=&m->far_tiles[strip];m->far_count=(unsigned)strip+1;
+        *s=(Span){.first=start,.count=m->index_count-start};
+        bounds(m,s,first);
+        if(m->failed)return 0;
+    }
+    return 1;
+}
+int mesh_region(Mesh *m,const Valley *v,int rx,int rz,int detail) {
+    for(int i=0;i<8;i++)if(!mesh_region_strip(m,v,rx,rz,detail,i))return 0;
+    m->far=(Span){.count=m->index_count};bounds(m,&m->far,0);
+    return 1;
+}
+static unsigned model_u16(const unsigned char *b) {return b[0]|(unsigned)b[1]<<8;}
+int mesh_site(Mesh *m,const Valley *v,unsigned index) {
+    if(index>=v->site_count)return 0;
+    const SitePart *p=&v->site_parts[index];
+    FILE *f=fopen("Assets/aotai-landmarks.lsm","rb");
+    if(!f)return 0;
+    m->used=m->index_count=0;m->failed=0;
+    int ok=0;
+    if(fseek(f,(long)p->offset,SEEK_SET)||!reserve_vertices(m,p->vertices)||!reserve_indices(m,p->indices))
+        goto done;
+    unsigned char raw[12*256];
+    for(unsigned j=0;j<p->vertices;){
+        const unsigned n=p->vertices-j>256?256:p->vertices-j;
+        if(fread(raw,12,n,f)!=n)goto done;
+        for(unsigned i=0;i<n;i++){
+            const unsigned char *b=raw+12*i;
+            const unsigned role=b[11];
+            if(role>14||(role==LAKE_WATER)!=p->water)goto done;
+            m->vertices[j+i]=(Vertex){
+                vec(p->origin.x+(int16_t)model_u16(b)/32.f,p->origin.y+(int16_t)model_u16(b+2)/32.f,
+                    p->origin.z+(int16_t)model_u16(b+4)/32.f),
+                {b[8],b[9],b[10],b[11]}, {(int8_t)b[6]/127.f,(int8_t)b[7]/127.f}
+            };
+        }
+        j+=n;
+    }
+    for(unsigned j=0;j<p->indices;){
+        const unsigned n=p->indices-j>1536?1536:p->indices-j;
+        if(fread(raw,2,n,f)!=n)goto done;
+        for(unsigned i=0;i<n;i++){
+            const unsigned q=model_u16(raw+2*i);
+            if(q>=p->vertices)goto done;
+            m->indices[j+i]=q;
+        }
+        j+=n;
+    }
+    m->used=p->vertices;m->index_count=p->indices;
+    m->props=(Span){.count=p->indices};
+    bounds(m,&m->props,0);ok=1;
+done:
+    fclose(f);return ok;
 }
 int mesh_extension_ground(Mesh *m,const Valley *v) {
     // Fine terrain is always present independently of the nearby decor
@@ -867,7 +976,7 @@ int mesh_extension_ground(Mesh *m,const Valley *v) {
         for(int i=0;i<33;i++) {
             const float az=i*2.399963f,r=spread(&seed,3.f,15.f);
             Vec p=plus(site.center,vec(cosf(az),0,sinf(az)),r);
-            float d;valley_project_near(v,p.x,p.z,camp?TRAIL_END_METRE:TRAIL_CAMP_METRE,50.f,&d);
+            float d;valley_project_near(v,p.x,p.z,camp?TRAIL_2900_METRE:TRAIL_CAMP_METRE,50.f,&d);
             if(d<2.1f)continue;
             p.y=valley_height(v,p.x,p.z)+.014f;
             rock(m,p,spread(&seed,.12f,.54f),spread(&seed,.06f,.21f),&seed);
@@ -943,7 +1052,7 @@ static void ground_cover(Mesh *m,const Valley *v,float x,float z,int lod,uint32_
         // Patchwork rather than a lawn. Leave pockets of dirt and stone
         // beneath a continuous outer layer of low blades.
         const float patch=sinf(px*.29f+pz*.37f)*sinf(pz*.57f-px*.15f);
-        const float bog=clampf((s-TRAIL_END_METRE+130.f)/100.f,0,1);
+        const float bog=1.f-clampf(fabsf(s-TRAIL_2900_METRE)/115.f,0,1);
         if(random01(&seed)<.12f+.16f*patch-.06f*bog)continue;
         const Vec p=vec(px,y,pz);
         uint32_t placement=random32(&seed);
@@ -951,6 +1060,95 @@ static void ground_cover(Mesh *m,const Valley *v,float x,float z,int lod,uint32_
         if(lod<3&&patch>-.45f&&random01(&seed)<(lod==0?.050f:lod==1?.048f:.034f)){
             const float size=spread(&seed,.52f,1.05f)*(1.f-.42f*on_fire_slope(s));
             plant(m,PLANT_FERNS,p,size,lod,&placement);
+        }
+    }
+}
+static void alpine_plants(Mesh *m,const Valley *v,int tx,int tz,int lod,const UpperTile *tile,
+    float mark,uint32_t seed) {
+    const float x=tx*32.f,z=tz*32.f,cy=valley_height(v,x+16,z+16);
+    float firs=tile?tile->forest/255.f:1.f-clampf((cy-1280.f)/225.f,0,1);
+    float under=tile?tile->shrub/255.f:.40f*(1.f-clampf((cy-1400.f)/360.f,0,1));
+    float blades=tile?tile->grass/255.f:.55f;
+    float talus=tile?tile->talus/255.f:0.f;
+    if(cy>1540.f)firs*=1.f-clampf((cy-1540.f)/90.f,0,1);
+    // The source game supplies a separate conifer canopy around this camp;
+    // its generic tree density deliberately omits that forest.
+    const float pine_distance=hypotf(x+16-1365.91f,z+16+5304.67f);
+    const float pine_cover=1.f-clampf((pine_distance-112.f)/105.f,0,1);
+    firs=fmaxf(firs,pine_cover*.94f);
+    under=fmaxf(under,pine_cover*.45f);
+    blades=fmaxf(blades,pine_cover*.64f);
+    const float peak_distance=hypotf(x+16-34132.55f,z+16+7266.57f);
+    const float peak_cover=1.f-clampf((peak_distance-56.f)/81.f,0,1);
+    // Close photos of the pass show slabs in short alpine tussocks, not a
+    // uniform bare DEM surface. Do not add an unverified ruined building.
+    talus=fmaxf(talus,peak_cover*.94f);
+    blades=fmaxf(blades,peak_cover*.85f);
+    // Leave the actual lake basin clear, while retaining rugged grass slopes.
+    const float lake=hypotf(x+16-34646.013f,z+16+6451.348f);
+    const float second=hypotf(x+16-34765.8f,z+16+6962.f);
+    if((lake<150&&cy<1747.f)||(second<100&&cy<1802.f)){blades*=.24f;firs=under=0;}
+    const int treeCount=(int)((lod<2?31:lod==2?25:16)*firs);
+    const int shrubCount=(int)((lod==0?38:lod==1?28:lod==2?19:9)*under);
+    const int grassCount=(int)((lod==0?320:lod==1?212:lod==2?95:38)*blades);
+    const int coarseStones=(int)((lod==0?153:lod==1?108:lod==2?65:33)*talus);
+    // In the photographed central stone sea, smaller fragments fill gaps
+    // between the larger blocks instead of leaving empty slopes.
+    const float denseSea=talus*(1.f-clampf((fabsf(mark-39802.53f)-180.f)/625.f,0,1));
+    const int stoneCount=coarseStones+(int)((lod==0?140:lod==1?103:lod==2?52:23)*fmaxf(denseSea,peak_cover));
+    const int total=treeCount+shrubCount+grassCount+stoneCount;
+    for(int i=0;i<total;i++){
+        Vec p=vec(x+spread(&seed,.1f,31.9f),0,z+spread(&seed,.1f,31.9f));
+        float d;
+        const Waypoint on=valley_project_near(v,p.x,p.z,mark,165.f,&d);
+        p.y=valley_height(v,p.x,p.z);
+        if((lake<150&&p.y<=1745.07f)||(second<105&&p.y<=1800.07f))continue;
+        uint32_t rng=random32(&seed);
+        if(i<treeCount){
+            if(d<2.6f||(pine_cover>0.f&&hypotf(p.x-1365.91f,p.z+5304.67f)<12.f))continue;
+            const float h=spread(&rng,.56f,1.32f)*(1.f-.43f*clampf((p.y-1350.f)/220.f,0,1))
+                *(1.f+.55f*pine_cover);
+            plant(m,PLANT_FIRS,p,h,lod,&rng);
+        }else if(i<treeCount+shrubCount){
+            if(d<1.45f)continue;
+            plant(m,PLANT_SHRUBS,p,spread(&rng,.35f,.85f),lod,&rng);
+        }else if(i<treeCount+shrubCount+grassCount){
+            if(d<on.width*.53f+.17f)continue;
+            const float off=sinf(p.x*.39f+p.z*.46f)*sinf(p.z*.72f);
+            if(off>-.48f)plant(m,PLANT_GRASSES,p,spread(&rng,.47f,.88f)*(1.f+lod*.28f),lod,&rng);
+        }else {
+            if(d<.85f)continue;
+            // Closed fractured foreground blocks cast different profiles
+            // instead of drawing the photographed stone sea as a flat decal.
+            const int rubble=i>=treeCount+shrubCount+grassCount+coarseStones;
+            const float from_memorial=hypotf(p.x-11015.42f,p.z+7811.90f);
+            if(from_memorial<2.6f)continue; // The authored cairn owns this footprint.
+            const float large=d<3.f?.58f:from_memorial<12.f?.52f:peak_cover>.30f?1.22f:talus>.7f?2.72f:1.35f;
+            const float r=(rubble?spread(&rng,.19f,peak_cover>.30f?.93f:.72f):
+                spread(&rng,.34f,large))*(1.f+lod*.22f);
+            const float yaw=spread(&rng,0,tau),rough=spread(&rng,.68f,1.18f);
+            const float h=r*spread(&rng,.23f,.59f);
+            const Vec p1=plus(p,vec(0,1,0),-h*.15f);
+            // Irregular top and lower rings preserve mass and overhang.
+            Vec lo[7],hi[7];
+            const Color c=tone(rgb(148,148,136),rough);
+            const int sides=lod<2?7:lod==2?6:5;
+            for(int k=0;k<sides;k++){
+                const float angle=yaw+k*tau/sides,a=r*spread(&rng,.67f,1.f);
+                lo[k]=plus(p1,vec(cosf(angle)*a,-h*.26f,sinf(angle)*a),1);
+                // Anchor the foot to the downhill terrain as well as the
+                // uphill side, rather than suspending a level block above
+                // the steep side of the scree slope.
+                lo[k].y=fminf(lo[k].y,valley_height(v,lo[k].x,lo[k].z)-.12f);
+                hi[k]=plus(p1,vec(cosf(angle)*a*.79f,h*spread(&rng,.55f,1.30f),sinf(angle)*a*.78f),1);
+            }
+            const Vec top=plus(p1,vec(r*.08f,h*1.02f,-r*.05f),1);
+            for(int k=0;k<sides;k++){
+                const int a=(k+1)%sides;
+                flat(m,lo[k],lo[a],hi[k],c,TINTED_STONE,0);
+                flat(m,hi[k],lo[a],hi[a],c,TINTED_STONE,0);
+                flat(m,hi[a],top,hi[k],c,TINTED_STONE,0);
+            }
         }
     }
 }
@@ -969,12 +1167,18 @@ int mesh_plants(Mesh *m,const Valley *v,int tx,int tz,int lod) {
     }
     float into;
     const TrailTile *tile=valley_tile(v,tx,tz);
-    const float mark=tile?tile->mark:valley_project_world(v,x+16,z+16,&into).metre;
-    if(tile)into=0;
+    const UpperTile *upper=tile?NULL:valley_upper_tile(v,tx,tz);
+    const float mark=tile?tile->mark:upper?upper->mark:valley_project_world(v,x+16,z+16,&into).metre;
+    if(tile||upper)into=0;
     const float heath=on_fire_slope(mark);
     const CampSite low=valley_camp(v,0),high=valley_camp(v,1);
     const int highland=mark>TRAIL_CAMP_METRE-350.f;
     if(into>TRAIL_RADIUS+100.f){m->props=(Span){0};return 1;}
+    if(upper||(!tile&&mark>TRAIL_2900_METRE+120.f)){
+        alpine_plants(m,v,tx,tz,lod,upper,mark,seed);
+        m->props=(Span){.count=m->index_count};bounds(m,&m->props,0);
+        return !m->failed;
+    }
     for(int i=0;i<(lod<2?121:lod==2?55:32);i++) {
         Vec p=vec(x+spread(&seed,.1f,31.9f),0,z+spread(&seed,.1f,31.9f));
         float d;const Waypoint trail=valley_project_near(v,p.x,p.z,mark,125.f,&d);

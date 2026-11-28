@@ -4,8 +4,35 @@ import UIKit
 final class CCDAotaiAcceptance: XCTestCase {
     func testActualTrail() throws {try exerciseTrail(onlyVegetation:false)}
     func testDenseForestAndCamp() throws {try exerciseTrail(onlyVegetation:true)}
+    func testDayehaiPreview() throws {try exerciseTrail(onlyVegetation:false,dayehai:true)}
+    func testDayehaiLakeFast() throws {try exerciseTrail(onlyVegetation:false,dayehai:true,lakeOnly:true)}
+    func testAutomaticProgressSurvivesStop() throws {try exerciseTrail(onlyVegetation:false,autosave:true)}
+    func testStoneSeaSteps() throws {try exerciseTrail(onlyVegetation:false,stations:["九层石海"])}
+    func testCorrectedScenicViews() throws {try exerciseTrail(onlyVegetation:false,stations:["飞机梁","三官殿峰","二爷海"])}
+    func testWaterAndMemorialViews() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["水窝子水源营地","2800水源","南天门季节水源","西塬季节水源","老边墓","大石河"])
+    }
+    func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
+    func testWesternRidgeLandmarks() throws {
+        try exerciseTrail(onlyVegetation:false, stations:[
+            "盆景园营地","鳌山","鳌头","西跑马梁","药王庙营地","麦秸岭路段","荞麦梁",
+            "水窝子营地","水窝子水源营地","飞机梁"
+        ])
+    }
+    func testCentralRidgeLandmarks() throws {
+        try exerciseTrail(onlyVegetation:false, stations:[
+            "梁1","梁2","梁3","2800营地","2800水源","南天门营地","南天门季节水源","金字塔",
+            "金字塔垭口","塔1","塔2","塔3","西塬垭口","西塬营地","西塬季节水源"
+        ])
+    }
+    func testEasternRidgeLandmarks() throws {
+        try exerciseTrail(onlyVegetation:false, stations:[
+            "太白梁","老边墓","大石河","东塬营地","万仙阵","雷公庙遗址","东跑马梁","三官殿峰","二爷海","拔仙台"
+        ])
+    }
 
-    private func exerciseTrail(onlyVegetation:Bool) throws {
+    private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
+                               autosave:Bool=false,stations:[String]=[]) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -30,7 +57,7 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         func any(_ title: String) -> XCUIElement { app.descendants(matching: .any)[title].firstMatch }
         func tap(_ e: XCUIElement,_ seconds: TimeInterval = 12) {
-            XCTAssertTrue(e.waitForExistence(timeout: seconds),e.debugDescription)
+            XCTAssertTrue(e.exists || e.waitForExistence(timeout: seconds),e.debugDescription)
             XCTAssertTrue(e.isHittable,e.debugDescription);e.tap()
         }
         func containing(_ title: String) -> XCUIElement {
@@ -68,11 +95,36 @@ final class CCDAotaiAcceptance: XCTestCase {
         guard XCTWaiter.wait(for:[drawableReady],timeout:110) == .completed else {
             shot("00-missing-first-drawable");XCTFail("No drawable submitted: " + terminal());return
         }
+        XCTAssertTrue(containing("海拔 18").exists || containing("海拔 19").exists)
         shot("01-trailhead")
+        if autosave {
+            debug("沿路前行")
+            XCTAssertTrue(containing("0.02 / 51.46 km").waitForExistence(timeout:48))
+            XCTAssertFalse(containing("进度保存失败").exists)
+            shot("save-01-before-forced-stop")
+            // No in-game pause or exit handler. Only a periodic checkpoint
+            // can survive this interruption.
+            app.terminate()
+            app.open(project)
+            tap(any("Project.Run"),45)
+            XCTAssertTrue(surface.waitForExistence(timeout:110),terminal())
+            let resumed=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                containing("0.02 / 51.46 km").exists || containing("0.03 / 51.46 km").exists
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[resumed],timeout:55),.completed)
+            XCTAssertTrue(containing("旧入口").exists)
+            XCTAssertTrue(app.buttons["沿路前行"].firstMatch.exists)
+            shot("save-02-restored")
+            let log=terminal()
+            XCTAssertTrue(log.contains("AOTAI progress restored"),log)
+            XCTAssertFalse(log.contains("AOTAI progress not saved"))
+            return
+        }
         func openDebugMap() {
             debug("Debug")
             debug("地图瞬移")
-            XCTAssertTrue(app.buttons["确认瞬移"].firstMatch.waitForExistence(timeout:10))
+            let confirmation=app.buttons["确认瞬移"].firstMatch
+            XCTAssertTrue(confirmation.exists || confirmation.waitForExistence(timeout:10))
         }
         func visit(_ place:String, settle:TimeInterval=6.5) {
             openDebugMap()
@@ -90,8 +142,8 @@ final class CCDAotaiAcceptance: XCTestCase {
                 let status = containing("林下上坡 ·")
                 guard status.exists, let distance = status.label.split(separator:"·").last?
                     .split(separator:"/").first?.trimmingCharacters(in:.whitespaces),
-                    let m = Int(distance) else { return false }
-                return m>=140 && m<=350
+                    let km = Double(distance) else { return false }
+                return km>=0.14 && km<=0.35
             },object:nil)
             XCTAssertEqual(XCTWaiter.wait(for:[woods],timeout:48),.completed)
             debug("暂停前行")
@@ -111,16 +163,114 @@ final class CCDAotaiAcceptance: XCTestCase {
         func reachCamp() {
             shot("13-2900-first-view")
             debug("沿路前行")
-            XCTAssertTrue(containing("已到达 · 2900 营地").waitForExistence(timeout:30))
+            XCTAssertTrue(containing("2900 营地 · 5.58").waitForExistence(timeout:30))
             Thread.sleep(forTimeInterval:7)
             shot("14-2900-arrival")
+        }
+        func visitUsingCatalog(_ name:String,_ shotName:String, _ settle:TimeInterval=10) {
+            openDebugMap()
+            debug("景点目录")
+            let menu=app.buttons[name].firstMatch
+            for _ in 0..<6 where !menu.exists || !menu.isHittable { debug("下一组") }
+            tap(menu)
+            let selection=containing("已选景点附近落点")
+            XCTAssertTrue(selection.exists || selection.waitForExistence(timeout:10),name)
+            debug("确认瞬移")
+            Thread.sleep(forTimeInterval:settle)
+            shot(shotName)
+        }
+        if !stations.isEmpty {
+            debug("Debug")
+            debug("第三人称")
+            debug("返回游戏")
+            for (n,name) in stations.enumerated() {
+                visitUsingCatalog(name,String(format:"station-%02d-%@",n+1,name),9)
+            }
+            let log=terminal()
+            XCTAssertEqual(log.components(separatedBy:"map teleport").count-1,stations.count)
+            XCTAssertFalse(log.contains("AOTAI site batch"))
+            XCTAssertFalse(log.contains("LONGWANG runtime:"))
+            return
+        }
+        if photos {
+            walkIntoForest()
+            debug("Debug")
+            debug("第三人称")
+            debug("返回游戏")
+            visitUsingCatalog("松树林营地","31-pine-camp")
+            visitUsingCatalog("盆景园","32-penjing")
+            visitUsingCatalog("白起庙","33-baiqi")
+            visitUsingCatalog("鳌山导航架","34-old-navigation")
+            visitUsingCatalog("新导航架","35-steel-navigation")
+            visitUsingCatalog("药王庙","36-yaowang")
+            visitUsingCatalog("九层石海","37-stone-sea")
+            openDebugMap()
+            debug("大爷海")
+            XCTAssertTrue(containing("大爷海观景坡").waitForExistence(timeout:10))
+            debug("确认瞬移")
+            Thread.sleep(forTimeInterval:18)
+            shot("38-dayehai-overlook")
+            let look=surface.coordinate(withNormalizedOffset:CGVector(dx:0.69,dy:0.53))
+            look.press(forDuration:0.05,thenDragTo:look.withOffset(CGVector(dx:74,dy:21)),
+                       withVelocity:.fast,thenHoldForDuration:0.16)
+            Thread.sleep(forTimeInterval:4)
+            shot("39-dayehai-waterside-turn")
+            let log=terminal()
+            XCTAssertFalse(log.contains("AOTAI site batch"))
+            XCTAssertFalse(log.contains("AOTAI terrain upload failed"))
+            XCTAssertFalse(log.contains("LONGWANG runtime:"))
+            return
+        }
+        if dayehai {
+            if !lakeOnly {
+                walkIntoForest()
+                let map = surface.coordinate(withNormalizedOffset:CGVector(dx:0.945,dy:0.09))
+                map.tap()
+                XCTAssertTrue(containing("主线周边 3 公里").waitForExistence(timeout:10))
+                shot("20-entire-trail-map")
+                debug("关闭地图")
+            }
+            openDebugMap()
+            debug("大爷海")
+            XCTAssertTrue(containing("已选景点附近落点").waitForExistence(timeout:10))
+            shot("21-dayehai-confirm")
+            debug("确认瞬移")
+            Thread.sleep(forTimeInterval:18)
+            XCTAssertTrue(containing("海拔 36").exists || containing("海拔 35").exists)
+            shot("22-dayehai-lake")
+            if lakeOnly {
+                debug("Debug")
+                debug("第三人称")
+                debug("返回游戏")
+                Thread.sleep(forTimeInterval:5)
+                shot("22b-dayehai-full-basin")
+                debug("Debug")
+                debug("第一人称")
+                debug("返回游戏")
+            }
+            debug("Debug")
+            debug("20×")
+            debug("返回游戏")
+            debug("沿路前行")
+            XCTAssertTrue(containing("已到达 · 大爷海").waitForExistence(timeout:60))
+            Thread.sleep(forTimeInterval:5)
+            shot("23-dayehai-arrival")
+            let log=terminal()
+            XCTAssertTrue(log.contains("map teleport"))
+            XCTAssertTrue(log.contains("complete progress="))
+            XCTAssertTrue(log.contains("AOTAI terrain reflection atlas loaded"))
+            XCTAssertFalse(log.contains("AOTAI site batch"))
+            XCTAssertFalse(log.contains("AOTAI terrain upload failed"))
+            XCTAssertFalse(log.contains("AOTAI lake reflection unavailable"))
+            XCTAssertFalse(log.contains("LONGWANG runtime:"))
+            return
         }
         if onlyVegetation {
             walkIntoForest()
             visit("2900",settle:14)
             reachCamp()
             let log=terminal()
-            XCTAssertTrue(log.contains("complete progress="))
+            XCTAssertTrue(log.contains("map teleport"))
             for tier in 0...3 {XCTAssertTrue(log.contains("vegetation LOD\(tier) ready"))}
             XCTAssertFalse(log.contains("LONGWANG runtime:"))
             XCTAssertFalse(log.contains("vegetation tile unavailable"))
@@ -164,7 +314,7 @@ final class CCDAotaiAcceptance: XCTestCase {
                 return
             }
             let f=surface.frame
-            let w=min(f.width-26,720),h=min(f.height-140,620)
+            let w=min(f.width-26,720),h=min(f.height-184,max(155,w*0.48))
             surface.coordinate(withNormalizedOffset:CGVector(dx:0.5+(x-0.5)*w/f.width,
                 dy:0.5+(y-0.5)*h/f.height-13/f.height)).tap()
         }
