@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static void check_batch(const Mesh *mesh, Span span) {
     assert(span.count && span.count%3==0 && span.first<mesh->index_count
@@ -32,9 +33,30 @@ static unsigned check_catchment(const Mesh *mesh,const Valley *v) {
     return visible_faces;
 }
 
+static void check_archived_ledge(const Valley *v,const char *id,float metre) {
+    const TrailLandmark *p=NULL;
+    for(unsigned i=0;i<valley_landmark_count;i++)
+        if(!strcmp(id,valley_landmarks[i].id))p=&valley_landmarks[i];
+    assert(p && fabsf(p->mark-metre)<.5f);
+    assert(valley_walkable(v,p->x,p->z));
+    assert(valley_surface(v,p->x,p->z)<valley_height(v,p->x,p->z)+.17f);
+    unsigned raised=0;
+    for(int i=-28;i<=28;i++)for(int j=-28;j<=28;j++){
+        const float x=p->x+i,z=p->z+j;
+        if(valley_surface(v,x,z)>=valley_height(v,x,z)+2.f)raised++;
+    }
+    assert(raised>65); // Collision has a rock face close to the actual view.
+    for(int i=-35;i<=35;i++){
+        const Waypoint w=valley_at(v,p->mark+i*.4f);
+        assert(valley_surface(v,w.x,w.z)<valley_height(v,w.x,w.z)+.45f);
+    }
+}
+
 int main(void) {
     Valley valley={0};Walker person;
     assert(valley_load(&valley));
+    check_archived_ledge(&valley,"liang1-ledge",25389.30f);
+    check_archived_ledge(&valley,"liang2-crest",26957.98f);
     assert(mesh_load_plant_library("Assets/plants.lwp"));
     assert(valley.near.w==129 && valley.near.h==417);
     int high=0;

@@ -425,6 +425,26 @@
       "source": "way/334814966"
     }
   ],
+  "photoViews": [
+    {
+      "id": "liang1-ledge",
+      "name": "梁1 岩壁",
+      "x": 13725.09,
+      "z": -10042.81,
+      "mark": 25389.303582337896,
+      "routeOffset": 0.04636204704845059,
+      "source": "feiji-2026-09-27/desktop-liang1-ledge-final"
+    },
+    {
+      "id": "liang2-crest",
+      "name": "梁2 刃脊",
+      "x": 14994.8,
+      "z": -10658.61,
+      "mark": 26957.981848885604,
+      "routeOffset": 0.04494162562373139,
+      "source": "feiji-2026-09-27/desktop-liang2-near"
+    }
+  ],
   "modeledSites": {
     "penjingyuan": {
       "batches": 21,
@@ -503,20 +523,28 @@
       "triangles": 1144
     },
     "feijiliang": {
-      "batches": 15,
-      "triangles": 34224
+      "batches": 25,
+      "triangles": 36924
     },
     "liang1": {
-      "batches": 16,
-      "triangles": 65364
+      "batches": 17,
+      "triangles": 65964
+    },
+    "liang1-ledge": {
+      "batches": 10,
+      "triangles": 39024
     },
     "liang2": {
-      "batches": 17,
-      "triangles": 30988
+      "batches": 13,
+      "triangles": 29488
+    },
+    "liang2-crest": {
+      "batches": 9,
+      "triangles": 41748
     },
     "liang3": {
-      "batches": 6,
-      "triangles": 9520
+      "batches": 5,
+      "triangles": 9820
     }
   },
   "catchments": [
@@ -561,6 +589,16 @@
       "level": 1325.629638671875
     }
   ],
+  "feijiArchive": {
+    "source": 116,
+    "unchanged": 116,
+    "adjusted": 0,
+    "rejected": 0,
+    "viewpoints": {
+      "liang1-ledge": 12,
+      "liang2-crest": 16
+    }
+  },
   "sourceSha256": {
     "osm": "94fba290166da957a10468dceace1609ce2ceea1e646a8cfe21a4bbf099d9ce0",
     "dem": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
@@ -569,7 +607,7 @@
   "runtime": {
     "aotai-wide.lwg": "2ceed5781e43f49abc0a7b83a8cdb51a160d3d8a4b8a5e082fba62fcd65ba773",
     "aotai-upper.lwa": "864e9d3746cf10ee8347f03d86544e19ecbafb6a3056ac97b9f1a9d8d12998aa",
-    "aotai-landmarks.lsm": "43b00d1416b52c8ca98a9de0ea13c721840c124aeb392b86f0d53d3f5702f9d3",
-    "aotai-collision.lwc": "7d5c8c46f902654884dca18ebe46bee065c8abeefd0fbb64430704336ee05c7b"
+    "aotai-landmarks.lsm": "0db47e1fb8e461e1ecdf23bc737bf1c8ab19d038095ae92627e24dabe24a4293",
+    "aotai-collision.lwc": "3a8ed6bb9e09b29705092b1f347908a0fa78b02223e88c87fe8bcb2743850e03"
   }
 }

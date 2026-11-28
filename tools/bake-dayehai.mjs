@@ -150,6 +150,16 @@ try {
         const x=p.x-origin[0],z=p.z-origin[2],q=projected({x,z},path);
         return { id:p.id,name:p.name,x,z,mark:q.s,routeOffset:q.d,source:p.feature };
     });
+    // Viewpoints from the source game's archived photo comparison. These
+    // are separate from the OSM position/name of each parent landmark.
+    const photoViews=[
+        ['liang1-ledge','梁1 岩壁',-6186.910,-2458.810,'desktop-liang1-ledge-final'],
+        ['liang2-crest','梁2 刃脊',-4917.200,-3074.610,'desktop-liang2-near'],
+    ].map(([id,name,e,n,frame])=>{
+        const x=e-origin[0],z=n-origin[2],q=projected({x,z},path);
+        if(q.d>.75)throw Error('Archived view is no longer on the trail: '+id);
+        return {id,name,x,z,mark:q.s,routeOffset:q.d,source:'feiji-2026-09-27/'+frame};
+    });
     // Fill the footprint around both surveyed lakes and named nearby sites.
     // Regional terrain uses the same shoreline sculpting as the browser.
     const extents=[...sites.map(p=>({...p,r:96})),
@@ -168,13 +178,16 @@ try {
     const built=[...chosen.values()].sort((a,b)=>a.z-b.z||a.x-b.x);
     if(!built.length||built.length>16000)throw Error('Unsupported terrain tile count');
     const thirdBench=sites.find(s=>s.id==='liang3');
-    const trailDistance=(x,z)=>{
+    const trailContact=(x,z)=>{
         const p={x:x-origin[0],z:z-origin[2]};
         // Only distances near the tread affect authored objects; the index
         // covers the whole protection envelope, even around a tight turn.
-        return projected(p,path,cells.get(key(Math.floor(p.x/32),Math.floor(p.z/32)))?.indices??[]).d;
+        return projected(p,path,cells.get(key(Math.floor(p.x/32),Math.floor(p.z/32)))?.indices??[]);
     };
-    const art=bakeLandmarks(src,world,origin,sites,structureGround,trailDistance);
+    const catalog=sites.flatMap(s=>[s,...photoViews.filter(p=>p.id.startsWith(s.id+'-'))]);
+    // Preserve the original catalog order and endpoint shortcut.
+    if(catalog.at(-1)?.id!=='dayehai')throw Error('Dayehai must close the catalog');
+    const art=bakeLandmarks(src,world,origin,catalog,structureGround,trailContact);
     // Every corner of a 2 m cell touching a catchment must sit below its
     // rim. Lowering only the centre still lets triangles cut through the
     // pond at its edges. Blend the last few samples into the natural bank.
@@ -234,7 +247,7 @@ try {
         `    {${(x-origin[0]).toFixed(3)}f,${(z-origin[2]).toFixed(3)}f},`).join(' \\\n')+'\n';
     const landmarks='#ifndef CCD_AOTAI_ROUTE_DATA_H\n#define CCD_AOTAI_ROUTE_DATA_H\n'+
         `#define TRAIL_END_METRE ${end.s.toFixed(3)}f\n#define TRAIL_PINE_METRE ${(10404.12-START).toFixed(2)}f\n`+
-        '#define AOTAI_UPPER_LANDMARKS \\\n'+sites.map(p=>
+        '#define AOTAI_UPPER_LANDMARKS \\\n'+catalog.map(p=>
             `    {"${p.id}","${p.name}",${p.x.toFixed(2)}f,${p.z.toFixed(2)}f,${p.mark.toFixed(2)}f},`).join(' \\\n')+
         '\n#define '+shoreMacro('AOTAI_DAYEHAI_SHORE',src.DAYEHAI_SHORE)+
         '#define '+shoreMacro('AOTAI_ERYEHAI_SHORE',src.ERYEHAI_SHORE)+'#endif\n';
@@ -244,7 +257,8 @@ try {
     fs.writeFileSync(new URL('../Contents/aotai-route-data.h',import.meta.url),landmarks);
     fs.writeFileSync(new URL('aotai-provenance.json',assets),JSON.stringify({
         source:sourceRoute.source,topology:sections.map(p=>p.id),seamMetres:join.d,
-        crop:far,origin,courseMetres:end.s,sites,modeledSites:art.info,catchments:art.pools,
+        crop:far,origin,courseMetres:end.s,sites,photoViews,modeledSites:art.info,catchments:art.pools,
+        feijiArchive:art.feijiArchive,
         sourceSha256:{
             osm:sha(fs.readFileSync(nodePath.join(sourceDir,'routeData.json'))),
             dem:manifest.source.sha256,tangkou:lower.sourceSha256,

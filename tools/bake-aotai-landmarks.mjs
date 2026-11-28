@@ -12,7 +12,8 @@ export function cutTerrain(p,x,z,h){
     return Math.min(h,h+(p.bed-h)*weight);
 }
 
-export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
+export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
+    const trailDistance=(x,z)=>trailContact(x,z).d;
     const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14 };
     const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
     const rock=(v=.5)=>tint([155,157,146],'stone',.80+v*.30);
@@ -53,7 +54,7 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
             maxX:maxX-origin[0],maxZ:maxZ-origin[2],level:level-origin[1]};
         pools.push(pool);return pool;
     }
-    function solidTriangle(a,b,c){
+    function rasterSolid(a,b,c,visit){
         const ax=a[0]-origin[0],az=a[2]-origin[2];
         const bx=b[0]-a[0],bz=b[2]-a[2],cx=c[0]-a[0],cz=c[2]-a[2];
         const den=bx*cz-bz*cx;
@@ -66,15 +67,19 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
             if(u<-.035||v<-.035||u+v>1.035)continue;
             const y=Math.round(16*(a[1]-origin[1]+(b[1]-a[1])*u+(c[1]-a[1])*v));
             if(!Number.isInteger(y)||y<=-32768||y>32767)throw Error('Invalid collision height');
-            const rx=Math.floor(x/16),rz=Math.floor(z/16),k=rz*16384+rx;
-            let cell=collision.get(k);
-            if(!cell){
-                cell={x:rx,z:rz,heights:new Int16Array(256).fill(-32768)};
-                collision.set(k,cell);
-            }
-            const i=(z-rz*16)*16+x-rx*16;
-            cell.heights[i]=Math.max(cell.heights[i],y);
+            if(visit(x,z,y))return true;
         }
+        return false;
+    }
+    function writeSolidCell(x,z,y){
+        const rx=Math.floor(x/16),rz=Math.floor(z/16),k=rz*16384+rx;
+        let cell=collision.get(k);
+        if(!cell){
+            cell={x:rx,z:rz,heights:new Int16Array(256).fill(-32768)};
+            collision.set(k,cell);
+        }
+        const i=(z-rz*16)*16+x-rx*16;
+        cell.heights[i]=Math.max(cell.heights[i],y);
     }
     const tagGeo=(id,g,color,options={})=>{
         if(!g?.indices.length)return;
@@ -115,7 +120,7 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
             if(!flag&&!options.noCollision)for(let i=0;i<faces.length;i+=3){
                 const a=points[faces[i]],b=points[faces[i+1]],c=points[faces[i+2]];
                 if(a[2][3]===material.foliage||a[2][3]===material.grass)continue;
-                solidTriangle(a[0],b[0],c[0]);
+                rasterSolid(a[0],b[0],c[0],writeSolidCell);
             }
             const radius=Math.max(4,Math.hypot(Math.max(wx-loX,hiX-wx),Math.max(wz-loZ,hiZ-wz)));
             chunks.push({x,z,y,radius,b,n:points.length,m:faces.length,flag});
@@ -251,37 +256,72 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
     buildLakeBuildings();
     buildRiverSites();
     buildFeijiMemorial();
-    buildFeijiLandforms();
+    const feijiArchive=buildFeijiLandforms();
 
     function buildFeijiLandforms(){
         const anchors=sites.filter(p=>['feijiliang','liang1','liang2','liang3'].includes(p.id))
             .map(p=>({...p,wx:p.x+origin[0],wz:p.z+origin[2]}));
-        const closest=(x,z)=>anchors.reduce((a,b)=>Math.hypot(x-a.wx,z-a.wz)<Math.hypot(x-b.wx,z-b.wz)?a:b);
+        const views=sites.filter(p=>p.id==='liang1-ledge'||p.id==='liang2-crest')
+            .map(p=>({...p,wx:p.x+origin[0],wz:p.z+origin[2]}));
+        const clusters=[...anchors,...views];
+        const closest=(x,z)=>clusters.reduce((a,b)=>Math.hypot(x-a.wx,z-a.wz)<Math.hypot(x-b.wx,z-b.wz)?a:b);
         const palette=(g,i)=>tint([169,169,152],'stone',f(g,i,3));
         const copyColor=(g,i)=>Array.from(g.colors.slice(i*4,i*4+4));
         const archive={};
+        const report={source:src.FEIJI_RIBS.length,unchanged:0,adjusted:0,rejected:0,
+            viewpoints:Object.fromEntries(views.map(p=>[p.id,0]))};
+        const limits=new Map();
+        function blocksTread(x,z,y){
+            const k=x+':'+z;
+            let limit=limits.get(k);
+            if(limit===undefined){
+                const contact=trailContact(origin[0]+(x+.5)*.5,origin[2]+(z+.5)*.5);
+                // Include the half-metre collision cell and shoulder in the
+                // free corridor; harmless submerged faces needn't be cut.
+                limit=contact.d<Math.max(.76,contact.width*.5)+.30?
+                    Math.floor(16*(contact.y+.18)):Infinity;
+                limits.set(k,limit);
+            }
+            return y>limit;
+        }
         for(const s of src.FEIJI_RIBS){
             const target=closest(s.x,s.z),d=Math.hypot(s.x-target.wx,s.z-target.wz);
-            if(d>550)continue;
-            const radius=s.faces.reduce((r,f)=>f.points.reduce((m,p)=>Math.max(m,Math.hypot(p[0],p[2])),r),0);
-            // Keep the real tread open on both sides of each bend. The
-            // imported, closed rocks that are kept also own their collider.
-            if(trailDistance(s.x,s.z)<radius*1.18+2.25)continue;
-            const out=archive[target.id]??={positions:[],normals:[],colors:[],indices:[],keys:new Map()};
+            const faces=[];
             const near=d<125,div=near?13:d<250?8:5;
-            src.ridgeStoneGeometry(s,near?0:1,(...face)=>{
+            src.ridgeStoneGeometry(s,near?0:1,(...tri)=>faces.push(tri),div,{meshNormals:true});
+            const contact=trailContact(s.x,s.z);
+            const outward=Number.isFinite(contact.d)&&contact.d>.01?
+                [(s.x-origin[0]-contact.x)/contact.d,(s.z-origin[2]-contact.z)/contact.d]:[0,0];
+            const position=(v,shift)=>[v.p[0]+outward[0]*shift,v.p[1],v.p[2]+outward[1]*shift];
+            const clear=shift=>!faces.some(([a,b,c])=>rasterSolid(position(a,shift),position(b,shift),
+                position(c,shift),blocksTread));
+            let shift=0;
+            // Try the exact source pose first. Move a conflicting solid at
+            // most one metre towards its own hillside, then reject it if
+            // it still crosses the tread. Never omit only its collision.
+            while(shift<=1&&!clear(shift))shift+=.25;
+            if(shift>1){report.rejected++;continue;}
+            report[shift===0?'unchanged':'adjusted']++;
+            for(const p of views)
+                if(Math.hypot(s.x-p.wx,s.z-p.wz)<45)report.viewpoints[p.id]++;
+            const out=archive[target.id]??={positions:[],normals:[],colors:[],indices:[],keys:new Map()};
+            for(const face of faces){
                 for(const v of face){
-                    const key=v.p.join(',')+':'+v.n.map(n=>n.toFixed(4)).join(',');
+                    const p=position(v,shift);
+                    const key=p.join(',')+':'+v.n.map(n=>n.toFixed(4)).join(',');
                     let i=out.keys.get(key);
                     if(i===undefined){
                         i=out.positions.length/3;out.keys.set(key,i);
-                        out.positions.push(...v.p);out.normals.push(...v.n);
+                        out.positions.push(...p);out.normals.push(...v.n);
                         out.colors.push(0,0,0,.77+.19*Math.max(0,v.n[1])+(s.variant%1)*.13);
                     }
                     out.indices.push(i);
                 }
-            },div,{meshNormals:true});
+            }
         }
+        if(Object.values(report.viewpoints).some(count=>count<6))
+            throw Error('Archived ledge is underrepresented: '+JSON.stringify(report));
+        console.log('Feiji source ribs:',JSON.stringify(report));
         for(const [id,g] of Object.entries(archive))tagGeo(id,g,palette,{cell:96});
 
         // Photo-scale foreground relief. Shape distributions are distinct:
@@ -377,6 +417,7 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
             tagGeo(id,b.finish(),copyColor,{cell:84});
             tagGeo(id,shaped,copyColor,{cell:84});
         }
+        return report;
     }
 
     function buildSpringSedges(p,pool){
@@ -584,5 +625,5 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
         for(let j=0;j<256;j++)collider.writeInt16LE(patch.heights[j],at+4+j*2);
     }
     console.log(`Landmark geometry: ${Object.keys(info).length} sites, ${chunks.length} batches, ${(data.length/1048576).toFixed(2)} MiB.`);
-    return {data,info,collider,pools};
+    return {data,info,collider,pools,feijiArchive};
 }

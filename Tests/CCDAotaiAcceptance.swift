@@ -21,6 +21,10 @@ final class CCDAotaiAcceptance: XCTestCase {
     func testFeijiRidgePhotoViews() throws {
         try exerciseTrail(onlyVegetation:false,stations:["飞机梁","梁1","梁2","梁3"],stationSettle:16)
     }
+    func testFeijiArchivedLedges() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["梁1 岩壁","梁2 刃脊","梁3"],
+                          stationSettle:17,walkArchivedLedges:true)
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[
@@ -41,7 +45,8 @@ final class CCDAotaiAcceptance: XCTestCase {
     }
 
     private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
-                               autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9) throws {
+                               autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9,
+                               walkArchivedLedges:Bool=false) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -194,6 +199,15 @@ final class CCDAotaiAcceptance: XCTestCase {
             debug("返回游戏")
             for (n,name) in stations.enumerated() {
                 visitUsingCatalog(name,String(format:"station-%02d-%@",n+1,name),stationSettle)
+                if walkArchivedLedges && n<2 {
+                    let from=["25.39 / 51.46 km","26.96 / 51.46 km"][n]
+                    let reached=["25.40 / 51.46 km","26.97 / 51.46 km"][n]
+                    XCTAssertTrue(containing(from).exists,"Not at the archived viewpoint: "+name)
+                    debug("沿路前行")
+                    XCTAssertTrue(containing(reached).waitForExistence(timeout:26),"Blocked in "+name)
+                    debug("暂停前行")
+                    shot("walked-"+name)
+                }
             }
             let log=terminal()
             XCTAssertEqual(log.components(separatedBy:"map teleport").count-1,stations.count)
