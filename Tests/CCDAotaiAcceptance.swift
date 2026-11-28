@@ -25,6 +25,10 @@ final class CCDAotaiAcceptance: XCTestCase {
         try exerciseTrail(onlyVegetation:false,stations:["梁1 岩壁","梁2 刃脊","梁3"],
                           stationSettle:17,walkArchivedLedges:true)
     }
+    func testPyramidRidgePhotoViews() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["金字塔","金字塔垭口","塔1","塔2","塔3"],
+                          stationSettle:17,checkWalkingAltitude:true)
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[
@@ -46,7 +50,7 @@ final class CCDAotaiAcceptance: XCTestCase {
 
     private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
                                autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9,
-                               walkArchivedLedges:Bool=false) throws {
+                               walkArchivedLedges:Bool=false,checkWalkingAltitude:Bool=false) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -111,6 +115,17 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         XCTAssertTrue(containing("海拔 18").exists || containing("海拔 19").exists)
         shot("01-trailhead")
+        if checkWalkingAltitude {
+            let initial=containing("海拔 ").label
+            debug("沿路前行")
+            let updated=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                let altitude=containing("海拔 ")
+                return altitude.exists && altitude.label != initial && altitude.label.hasSuffix(" m")
+            },object:nil)
+            XCTAssertEqual(XCTWaiter.wait(for:[updated],timeout:42),.completed)
+            debug("暂停前行")
+            shot("01b-walking-altitude")
+        }
         if autosave {
             debug("沿路前行")
             XCTAssertTrue(containing("0.02 / 51.46 km").waitForExistence(timeout:48))

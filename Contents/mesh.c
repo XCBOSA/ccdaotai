@@ -5,7 +5,7 @@
 #include <string.h>
 
 enum { EARTH=0,STONE=1,BARK=2,LEAVES=3,WATER=4,SKY=5,GRASS=6,WOOD=7,MARK=8,
-    ALPINE=9,TINTED_STONE=10,LAKE_WATER=12 };
+    ALPINE=9,TINTED_STONE=10,LAKE_WATER=12,RIDGE_STONE=15 };
 enum { VERTEX_LIMIT=2920000, INDEX_LIMIT=7500000 };
 static const float tau=6.28318530718f;
 typedef struct { unsigned char r,g,b; } Color;
@@ -804,10 +804,8 @@ static Vertex ridge_vertex(const Valley *v,float x,float z,float mark,int detail
     }
     const float high=clampf((y-1200.f)/440.f,0,1);
     float rocky=clampf((y-1305.f)/1000.f+(1.f-normal.y)*.75f,0,1);
-    if(detail){
-        const UpperTile *t=valley_upper_tile(v,(int)floorf(x/32),(int)floorf(z/32));
-        if(t)rocky=fmaxf(rocky,.87f*t->talus/255.f);
-    }
+    // Use the same world-space scree field on both sides of a mesh LOD seam.
+    rocky=fmaxf(rocky,.97f*valley_scree(v,x,z));
     if(y<1145.f&&x<1800.f)return detail?extension_vertex(v,x,z,mark):ground(v,x,z,0);
     return vertex(vec(x,y,z),normal,rgb(0,(int)lroundf(rocky*255), (int)lroundf((1-high)*255)),ALPINE,trail);
 }
@@ -885,7 +883,7 @@ int mesh_site(Mesh *m,const Valley *v,unsigned index) {
         for(unsigned i=0;i<n;i++){
             const unsigned char *b=raw+12*i;
             const unsigned role=b[11];
-            if(role>14||(role==LAKE_WATER)!=p->water)goto done;
+            if(role>RIDGE_STONE||(role==LAKE_WATER)!=p->water)goto done;
             m->vertices[j+i]=(Vertex){
                 vec(p->origin.x+(int16_t)model_u16(b)/32.f,p->origin.y+(int16_t)model_u16(b+2)/32.f,
                     p->origin.z+(int16_t)model_u16(b+4)/32.f),

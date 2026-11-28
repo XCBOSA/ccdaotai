@@ -41,6 +41,7 @@ typedef struct {
     TrailTile *extension;
     UpperTile *upper;
     CollisionTile *collision;
+    uint8_t *scree;
     uint8_t upper_regions[64*32];
     SitePart site_parts[SITE_PART_LIMIT];
     unsigned route_count,intro_count,creek_count,extension_count,upper_count,site_count,collision_count;
@@ -81,6 +82,7 @@ void valley_free(Valley *world);
 float valley_height(const Valley *world,float x,float z);
 float valley_surface(const Valley *world,float x,float z);
 float valley_far_height(const Valley *world,float x,float z);
+float valley_scree(const Valley *world,float x,float z);
 const TrailTile *valley_tile(const Valley *world,int x,int z);
 const UpperTile *valley_upper_tile(const Valley *world,int x,int z);
 int valley_has_upper_region(const Valley *world,int rx,int rz);

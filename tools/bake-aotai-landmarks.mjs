@@ -14,7 +14,7 @@ export function cutTerrain(p,x,z,h){
 
 export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
     const trailDistance=(x,z)=>trailContact(x,z).d;
-    const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14 };
+    const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14,ridge:15 };
     const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
     const rock=(v=.5)=>tint([155,157,146],'stone',.80+v*.30);
     const wood=(v=.5)=>tint([127,107,78],'wood',.75+v*.38);
@@ -257,18 +257,20 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
     buildRiverSites();
     buildFeijiMemorial();
     const feijiArchive=buildFeijiLandforms();
+    const pyramidArchive=buildPyramidLandforms();
 
-    function buildFeijiLandforms(){
-        const anchors=sites.filter(p=>['feijiliang','liang1','liang2','liang3'].includes(p.id))
-            .map(p=>({...p,wx:p.x+origin[0],wz:p.z+origin[2]}));
-        const views=sites.filter(p=>p.id==='liang1-ledge'||p.id==='liang2-crest')
-            .map(p=>({...p,wx:p.x+origin[0],wz:p.z+origin[2]}));
+    function selectPoints(ids){
+        return ids.map(id=>{
+            const p=sites.find(p=>p.id===id);
+            if(!p)throw Error('Missing ridge anchor '+id);
+            return {...p,wx:p.x+origin[0],wz:p.z+origin[2]};
+        });
+    }
+    function insertRibArchive({name,ribs,anchors,views,cell,draw,colour,minimum}){
         const clusters=[...anchors,...views];
         const closest=(x,z)=>clusters.reduce((a,b)=>Math.hypot(x-a.wx,z-a.wz)<Math.hypot(x-b.wx,z-b.wz)?a:b);
-        const palette=(g,i)=>tint([169,169,152],'stone',f(g,i,3));
-        const copyColor=(g,i)=>Array.from(g.colors.slice(i*4,i*4+4));
         const archive={};
-        const report={source:src.FEIJI_RIBS.length,unchanged:0,adjusted:0,rejected:0,
+        const report={source:ribs.length,unchanged:0,adjusted:0,rejected:0,
             viewpoints:Object.fromEntries(views.map(p=>[p.id,0]))};
         const limits=new Map();
         function blocksTread(x,z,y){
@@ -284,11 +286,10 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
             }
             return y>limit;
         }
-        for(const s of src.FEIJI_RIBS){
+        for(const s of ribs){
             const target=closest(s.x,s.z),d=Math.hypot(s.x-target.wx,s.z-target.wz);
             const faces=[];
-            const near=d<125,div=near?13:d<250?8:5;
-            src.ridgeStoneGeometry(s,near?0:1,(...tri)=>faces.push(tri),div,{meshNormals:true});
+            draw(s,d,(...tri)=>faces.push(tri));
             const contact=trailContact(s.x,s.z);
             const outward=Number.isFinite(contact.d)&&contact.d>.01?
                 [(s.x-origin[0]-contact.x)/contact.d,(s.z-origin[2]-contact.z)/contact.d]:[0,0];
@@ -313,16 +314,39 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
                     if(i===undefined){
                         i=out.positions.length/3;out.keys.set(key,i);
                         out.positions.push(...p);out.normals.push(...v.n);
-                        out.colors.push(0,0,0,.77+.19*Math.max(0,v.n[1])+(s.variant%1)*.13);
+                        out.colors.push(...colour(s,v));
                     }
                     out.indices.push(i);
                 }
             }
         }
-        if(Object.values(report.viewpoints).some(count=>count<6))
-            throw Error('Archived ledge is underrepresented: '+JSON.stringify(report));
-        console.log('Feiji source ribs:',JSON.stringify(report));
-        for(const [id,g] of Object.entries(archive))tagGeo(id,g,palette,{cell:96});
+        if(Object.values(report.viewpoints).some(count=>count<minimum))
+            throw Error('Archived '+name+' viewpoint is underrepresented: '+JSON.stringify(report));
+        console.log(name+' source ribs:',JSON.stringify(report));
+        for(const [id,g] of Object.entries(archive))tagGeo(id,g,(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)),{cell});
+        return report;
+    }
+    function buildPyramidLandforms(){
+        const anchors=selectPoints(['pyramid','pyramid-pass','tower1','tower2','tower3']);
+        // High detail around the original game's review points; retain the
+        // same bedding shapes at low detail along the entire linked traverse.
+        const review=[[-310.29,-3367.30],[850,-3770],[2410.24,-4015.40],
+            [2676.49,-3918.25],[3199.92,-3501.98]];
+        return insertRibArchive({name:'Pyramid',ribs:src.PYRAMID_RIBS,anchors,views:[],
+            cell:112,minimum:0,draw:(s,d,emit)=>src.pyramidStoneGeometry(s,
+                review.some(([x,z])=>Math.hypot(s.x-x,s.z-z)<86)||d<40?1:2,emit),
+            colour:(s,v)=>tint([174,176,171],'ridge',
+                (.72+.13*(s.variant%1)+.15*Math.max(v.n[1],0))*(v.ao??1)),
+        });
+    }
+    function buildFeijiLandforms(){
+        const anchors=selectPoints(['feijiliang','liang1','liang2','liang3']);
+        const views=selectPoints(['liang1-ledge','liang2-crest']);
+        const report=insertRibArchive({name:'Feiji',ribs:src.FEIJI_RIBS,anchors,views,cell:96,minimum:6,
+            draw:(s,d,emit)=>src.ridgeStoneGeometry(s,d<125?0:1,emit,d<125?13:d<250?8:5,{meshNormals:true}),
+            colour:(s,v)=>tint([167,170,166],'ridge',.77+.19*Math.max(0,v.n[1])+(s.variant%1)*.13),
+        });
+        const copyColor=(g,i)=>Array.from(g.colors.slice(i*4,i*4+4));
 
         // Photo-scale foreground relief. Shape distributions are distinct:
         // embedded slabs, angular ledge, tilting blade and downslope scree.
@@ -625,5 +649,5 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
         for(let j=0;j<256;j++)collider.writeInt16LE(patch.heights[j],at+4+j*2);
     }
     console.log(`Landmark geometry: ${Object.keys(info).length} sites, ${chunks.length} batches, ${(data.length/1048576).toFixed(2)} MiB.`);
-    return {data,info,collider,pools,feijiArchive};
+    return {data,info,collider,pools,feijiArchive,pyramidArchive};
 }

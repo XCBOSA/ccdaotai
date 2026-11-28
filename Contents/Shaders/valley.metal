@@ -156,7 +156,8 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float alpha=1.0;
     float3 stoneScan=float3(.46,.46,.43);
     float3 lichenScan=stoneScan;
-    if(dist<220.0 && role>8.5 && role<10.5) {
+    const bool isRidgeStone=role==15.0;
+    if(dist<265.0 && ((role>8.5 && role<10.5)||isRidgeStone)) {
         // The CCD Metal profile allows resource parameters only on entry points.
         float3 w=max(abs(n)-0.16,float3(0.0001));
         w=w*w;w/=w.x+w.y+w.z;
@@ -320,6 +321,16 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         const float2 grain=float2(p.x*3.2+p.y*1.7,o.world.y*.55);
         const float3 sample=surfaces.sample(surfaceSampler,tileUV(grain,float2(0,1))).rgb;
         color=mix(color,1.06*sample,0.40)*(0.91+0.13*noise2(grain*5.0));
+    } else if(isRidgeStone) {
+        // Baked RGB contains the archive's fracture depth/AO. Preserve
+        // the dark inner faces instead of painting the whole slab beige.
+        const float3 pore=mix(stoneScan,lichenScan,
+            smoothstep(.43,.75,hills(p*.73+o.world.y*.27))*(.21+.42*saturate(n.y)));
+        const float wear=.76+.24*hills(p*.36+o.world.y*.73);
+        const float strata=.94+.12*hills(float2((o.world.y+p.x*.21-p.y*.09)*2.7,p.y*.34));
+        const float3 mineral=mix(color*.87,pore*color*1.91,1.0-smoothstep(70,260,dist));
+        color=mineral*wear*strata;
+        ambient*=.94;
     } else if(role>13.5) {
         color*=.94+.11*noise2(float2(p.x*5.5+p.y*3.4,o.world.y*4.5));
     } else {

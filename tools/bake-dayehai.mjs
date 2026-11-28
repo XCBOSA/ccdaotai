@@ -120,13 +120,22 @@ try {
         return i>=0&&j>=0&&i<ow&&j<oh?oldGrid.readInt32LE(32+4*(j*ow+i))/32:null;
     };
     const far={x:-5120,z:-15360,w:1409,h:641,step:32};
+    const scree=(x,z)=>Math.max(src.stoneSeaStone(x,z),src.pyramidStone(x,z),src.wanxianStone(x,z),
+        src.dongyuanStone(x,z),src.feijiStoneAt(x,z),src.maijiStoneAt(x,z),src.aoshanStoneAt(x,z));
     const coarse=Buffer.alloc(32+4*far.w*far.h);
     coarse.write('LWG2');coarse.writeUInt16LE(far.w,4);coarse.writeUInt16LE(far.h,6);
     coarse.writeInt32LE(far.x,8);coarse.writeInt32LE(far.z,12);coarse.writeFloatLE(32,16);
     coarse.writeFloatLE(origin[1],20);coarse.writeUInt32LE(far.w*far.h,24);
+    // Height and geology are separate archives. A world-fixed material
+    // field prevents a long scree tongue turning green at a mesh LOD seam.
+    const geology=Buffer.alloc(24+far.w*far.h);
+    geology.write('LWR1');geology.writeUInt16LE(far.w,4);geology.writeUInt16LE(far.h,6);
+    geology.writeInt32LE(far.x,8);geology.writeInt32LE(far.z,12);
+    geology.writeUInt32LE(far.step,16);geology.writeUInt32LE(far.w*far.h,20);
     for(let j=0;j<far.h;j++)for(let i=0;i<far.w;i++) {
         const x=far.x+32*i,z=far.z+32*j;
         coarse.writeInt32LE(Math.round((fromOld(x,z)??dem(x,z))*32),32+4*(j*far.w+i));
+        geology[24+j*far.w+i]=Math.round(clamp(scree(wx(x),wz(z)),0,1)*255);
     }
     const coarseAt=(x,z)=>{
         const tx=Math.floor(x/32),tz=Math.floor(z/32);
@@ -223,11 +232,11 @@ try {
     for(const t of built){
         data.writeInt16LE(t.x,pos);data.writeInt16LE(t.z,pos+2);data.writeFloatLE(t.mark,pos+4);pos+=8;
         const x=wx(t.x*32+16),z=wz(t.z*32+16);
-        const rock=Math.max(src.stoneSeaStone(x,z),src.pyramidStone(x,z),src.wanxianStone(x,z),src.dongyuanStone(x,z),
-            src.feijiStoneAt(x,z),src.maijiStoneAt(x,z),src.aoshanStoneAt(x,z));
+        const rock=scree(x,z);
         // Browser places this conifer belt from a separate field, so the
         // generic cover query omits it. Restore that source field in CCD.
-        const firRim=src.feijiCoverAt(x,z)>.01?src.feijiForestAt(x,z,structureGround(x,z))*.83:0;
+        const y=structureGround(x,z);
+        const firRim=Math.max(src.feijiForestAt(x,z,y)*.83,src.pyramidForest(x,z,y)*.72);
         // Photos show an open shoulder on the Liang 3 crest with dark
         // woodland on the flanks, not a curtain of trees across the top.
         const d3=Math.hypot((x-wx(thirdBench.x)-18)*.78,(z-wz(thirdBench.z)-5)*1.28);
@@ -251,14 +260,14 @@ try {
             `    {"${p.id}","${p.name}",${p.x.toFixed(2)}f,${p.z.toFixed(2)}f,${p.mark.toFixed(2)}f},`).join(' \\\n')+
         '\n#define '+shoreMacro('AOTAI_DAYEHAI_SHORE',src.DAYEHAI_SHORE)+
         '#define '+shoreMacro('AOTAI_ERYEHAI_SHORE',src.ERYEHAI_SHORE)+'#endif\n';
-    const filenames={'aotai-wide.lwg':coarse,'aotai-upper.lwa':data,'aotai-landmarks.lsm':art.data,
+    const filenames={'aotai-wide.lwg':coarse,'aotai-scree.lwr':geology,'aotai-upper.lwa':data,'aotai-landmarks.lsm':art.data,
         'aotai-collision.lwc':art.collider};
     for(const [name,b] of Object.entries(filenames))fs.writeFileSync(new URL(name,assets),b);
     fs.writeFileSync(new URL('../Contents/aotai-route-data.h',import.meta.url),landmarks);
     fs.writeFileSync(new URL('aotai-provenance.json',assets),JSON.stringify({
         source:sourceRoute.source,topology:sections.map(p=>p.id),seamMetres:join.d,
         crop:far,origin,courseMetres:end.s,sites,photoViews,modeledSites:art.info,catchments:art.pools,
-        feijiArchive:art.feijiArchive,
+        feijiArchive:art.feijiArchive,pyramidArchive:art.pyramidArchive,
         sourceSha256:{
             osm:sha(fs.readFileSync(nodePath.join(sourceDir,'routeData.json'))),
             dem:manifest.source.sha256,tangkou:lower.sourceSha256,

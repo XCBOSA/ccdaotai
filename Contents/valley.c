@@ -51,6 +51,21 @@ static int load_height(const char *name,Height *grid) {
 static int inside(const Height *g,float x,float z) {
     return x>=g->x && z>=g->z && x<=g->x+(g->w-1)*g->step && z<=g->z+(g->h-1)*g->step;
 }
+static int load_scree(Valley *v) {
+    const Height *g=&v->far;
+    FILE *f=fopen("Assets/aotai-scree.lwr","rb");
+    if(!f)return 0;
+    unsigned char h[24];
+    const size_t cells=(size_t)g->w*g->h;
+    int ok=0;
+    if(fread(h,1,sizeof h,f)==sizeof h && !memcmp(h,"LWR1",4) &&
+        u16(h+4)==g->w && u16(h+6)==g->h && (int32_t)u32(h+8)==g->x &&
+        (int32_t)u32(h+12)==g->z && u32(h+16)==(uint32_t)g->step && u32(h+20)==cells) {
+        v->scree=(uint8_t *)malloc(cells);
+        ok=v->scree && fread(v->scree,1,cells,f)==cells && fgetc(f)==EOF && !ferror(f);
+    }
+    fclose(f);return ok;
+}
 static int read_table(FILE *f,Waypoint *p,unsigned n,const Height *g) {
     char line[192];
     for(unsigned i=0;i<n;i++) {
@@ -224,7 +239,7 @@ int valley_load(Valley *v) {
     fclose(f);
     if(ok) {
         v->intro_count=v->route_count;
-        if(load_extension(v)&&load_upper(v)&&load_sites(v)&&load_collision(v)) {
+        if(load_scree(v)&&load_extension(v)&&load_upper(v)&&load_sites(v)&&load_collision(v)) {
             for(unsigned i=0;i+1<v->route_count;i++) {
                 const Waypoint a=v->route[i],b=v->route[i+1];
                 const float dx=b.x-a.x,dz=b.z-a.z,d2=dx*dx+dz*dz;
@@ -242,6 +257,7 @@ fail:
 }
 void valley_free(Valley *v) {
     free(v->near.samples);free(v->far.samples);free(v->extension);free(v->upper);free(v->collision);
+    free(v->scree);
     memset(v,0,sizeof *v);
 }
 static float grid_height(const Height *g,float x,float z) {
@@ -312,6 +328,16 @@ float valley_height(const Valley *v,float x,float z) {
     return grid_height(&v->far,x,z);
 }
 float valley_far_height(const Valley *v,float x,float z) {return grid_height(&v->far,x,z);}
+float valley_scree(const Valley *v,float x,float z) {
+    const Height *g=&v->far;
+    if(!v->scree || !inside(g,x,z))return 0.f;
+    const float u=(x-g->x)/g->step,w=(z-g->z)/g->step;
+    const unsigned i=(unsigned)fminf(u,g->w-2),j=(unsigned)fminf(w,g->h-2);
+    const uint8_t *p=v->scree+j*g->w+i;
+    const float a=u-i,b=w-j;
+    const float n=p[0]+(p[1]-p[0])*a,s=p[g->w]+(p[g->w+1]-p[g->w])*a;
+    return (n+(s-n)*b)/255.f;
+}
 float valley_surface(const Valley *v,float x,float z) {
     const float base=valley_height(v,x,z);
     if(!inside(&v->far,x,z))return base;

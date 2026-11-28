@@ -290,6 +290,11 @@ static const ScenicApproach scenic_approaches[]={
     {"liang2",-19.f,1.0f,12.f,10.f,2.8f},
     {"liang2-crest",0.f,0.f,30.f,-9.f,3.4f},
     {"liang3",-4.f,-4.f,-92.f,-70.f,16.f},
+    {"pyramid",-7.f,5.f,12.f,-1.f,1.3f},
+    {"pyramid-pass",-8.f,10.f,43.f,-107.f,5.0f},
+    {"tower1",-124.42f,170.55f,4.f,-10.f,11.f},
+    {"tower2",-24.f,21.f,16.f,-18.f,7.f},
+    {"tower3",-590.20f,-468.61f,49.f,-19.f,7.f},
     {"sanguandian",-19.46f,-5.22f,0.f,0.f,.62f},
     {"eryehai",-33.46f,36.51f,-12.75f,-40.76f,4.0f},
     {"shuiwozi-spring",2.07f,3.54f,.02f,-.01f,.35f},
@@ -646,7 +651,7 @@ static AutoTree root_nodes(void) {
     AutoTree labels=tree_newarr();
     tree_array_append(labels,chip("aotai-title","鳌太线",18,176,37,"#1A3127"));
     tree_array_append(labels,chip("aotai-status","旧入口 · 0.00 / 51.46 km",12,187,25,"#203B2C"));
-    tree_array_append(labels,chip("aotai-altitude","海拔 — m",12,110,23,"#203B2C"));
+    tree_array_append(labels,chip("aotai-altitude","海拔 — m",14,120,25,"#203B2C"));
     tree_array_append(layers,anchor("aotai-title-anchor","topLeft",@{type:"vstack",spacing:4,sub:labels}));
     AutoTree hud=tree_newarr();
     AutoTree maps=tree_newarr();

@@ -9,11 +9,11 @@ A hiking game for C Code Develop. The **51.46 km** main trail goes from the old 
 1. 在支持 SDL3 自定义 Metal 着色器的新版 C Code Develop 中，从项目外页导入 Git：`https://github.com/XCBOSA/ccdaotai.git`。
 2. 打开项目，点运行。左下摇杆走动，屏幕右侧拖动改变视角；右下「沿路前行」切换辅助步行，碰摇杆随时接管。横屏更容易看清河谷。
 3. 轻点小地图打开区域地形图，查看路线、等高线和景点。Debug 可切换视角及 **1×–20×** 行走速度；只有「Debug → 地图瞬移」能选择地图落点或景点并确认传送。到达大爷海后仍可自由走动，也可一键回到起点。
-4. 左上显示当前位置的海拔。正常徒步时自动保存位置、视角和路线进度；同一个项目下次运行从存档处继续。Debug 瞬移或加速不会覆盖正常存档。
+4. 左上里程下方显示脚下地形的实时海拔（米）。正常徒步时自动保存位置、视角和路线进度；同一个项目下次运行从存档处继续。Debug 瞬移或加速不会覆盖正常存档。
 
 Import the Git URL into a version of C Code Develop that supports custom SDL3 Metal shaders, open the project and press Run. The left stick moves, dragging on the right looks around, and the lower-right button toggles assisted walking. Tap the minimap to open the terrain map. Debug switches perspective and sets walking speed from 1× to 20×; only its map can teleport to a confirmed point in the playable area. Landscape is recommended.
 
-The trail HUD shows your current elevation. Normal hikes automatically save your location, viewpoint and route progress in the project. Debug teleports and accelerated runs leave that checkpoint intact.
+The upper-left HUD shows the ground elevation in metres below the distance readout. Normal hikes automatically save your location, viewpoint and route progress in the project. Debug teleports and accelerated runs leave that checkpoint intact.
 
 ## Data and architecture
 

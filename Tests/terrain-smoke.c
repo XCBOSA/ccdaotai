@@ -55,6 +55,12 @@ static void check_archived_ledge(const Valley *v,const char *id,float metre) {
 int main(void) {
     Valley valley={0};Walker person;
     assert(valley_load(&valley));
+    assert(valley_scree(&valley,19616.f,-10944.f)>.5f);
+    assert(valley_scree(&valley,23680.f,-10624.f)>.9f);
+    assert(fabsf(valley_scree(&valley,19615.99f,-10944.f)-
+                 valley_scree(&valley,19616.01f,-10944.f))<.01f);
+    assert(valley_scree(&valley,NAN,0)==0 && valley_scree(&valley,0,0)==0);
+    assert(valley_scree(&valley,valley.far.x-32.f,valley.far.z)==0);
     check_archived_ledge(&valley,"liang1-ledge",25389.30f);
     check_archived_ledge(&valley,"liang2-crest",26957.98f);
     assert(mesh_load_plant_library("Assets/plants.lwp"));

@@ -545,6 +545,26 @@
     "liang3": {
       "batches": 5,
       "triangles": 9820
+    },
+    "pyramid": {
+      "batches": 17,
+      "triangles": 134320
+    },
+    "pyramid-pass": {
+      "batches": 12,
+      "triangles": 39904
+    },
+    "tower1": {
+      "batches": 20,
+      "triangles": 62316
+    },
+    "tower2": {
+      "batches": 38,
+      "triangles": 482368
+    },
+    "tower3": {
+      "batches": 30,
+      "triangles": 50844
     }
   },
   "catchments": [
@@ -599,6 +619,13 @@
       "liang2-crest": 16
     }
   },
+  "pyramidArchive": {
+    "source": 441,
+    "unchanged": 441,
+    "adjusted": 0,
+    "rejected": 0,
+    "viewpoints": {}
+  },
   "sourceSha256": {
     "osm": "94fba290166da957a10468dceace1609ce2ceea1e646a8cfe21a4bbf099d9ce0",
     "dem": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
@@ -606,8 +633,9 @@
   },
   "runtime": {
     "aotai-wide.lwg": "2ceed5781e43f49abc0a7b83a8cdb51a160d3d8a4b8a5e082fba62fcd65ba773",
-    "aotai-upper.lwa": "864e9d3746cf10ee8347f03d86544e19ecbafb6a3056ac97b9f1a9d8d12998aa",
-    "aotai-landmarks.lsm": "0db47e1fb8e461e1ecdf23bc737bf1c8ab19d038095ae92627e24dabe24a4293",
-    "aotai-collision.lwc": "3a8ed6bb9e09b29705092b1f347908a0fa78b02223e88c87fe8bcb2743850e03"
+    "aotai-scree.lwr": "f534c9e6a77d8648e2ae375bd72ca7d9fe605978df9030aaa01935f6dd072103",
+    "aotai-upper.lwa": "9199cf52a15088a5171165f87b59b72608d60ed772b0b999976fc122944d422f",
+    "aotai-landmarks.lsm": "d880509118e28b453fedc5a2018349a1b1d88abc2b60e1aaebace3e3f5e5af21",
+    "aotai-collision.lwc": "4f0a7f41d324005ee014a127736dda13a2d99e8c05fce5e3c2df5d5283222838"
   }
 }
