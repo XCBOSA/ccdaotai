@@ -13,6 +13,7 @@ typedef struct {
     int16_t *samples;
 } Height;
 enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=320 };
+enum { SUN_MAP_W=1024, SUN_MAP_H=2048 };
 typedef struct {
     Height near,far;
     Waypoint route[WAYPOINT_LIMIT],creek[WAYPOINT_LIMIT];
@@ -25,12 +26,14 @@ typedef struct {
 } Vertex;
 typedef struct {
     unsigned first,count;
-    float x,z,radius;
+    Vec center,half;
 } Span;
 typedef struct {
     Vertex *vertices;
     unsigned used,allocated;
-    Span sky,far,water,near[TILE_LIMIT];
+    uint32_t *indices;
+    unsigned index_count,index_capacity;
+    Span sky,far,props,water,near[TILE_LIMIT]; // Index ranges, not vertex ranges.
     unsigned near_count;
     int failed;
 } Mesh;
@@ -50,6 +53,7 @@ float dot(Vec a,Vec b);
 int valley_load(Valley *world);
 void valley_free(Valley *world);
 float valley_height(const Valley *world,float x,float z);
+void valley_sun_map(const Valley *world,float matrix[16]);
 Waypoint valley_project(const Valley *world,float x,float z,float *distance);
 Waypoint valley_at(const Valley *world,float metre);
 int mesh_build(Mesh *mesh,const Valley *world);

@@ -61,6 +61,9 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         Thread.sleep(forTimeInterval: 4)
         shot("01-trailhead")
+        guard surface.waitForExistence(timeout:8) else {
+            XCTFail("Embedded SDL output disappeared after loading: " + terminal());return
+        }
         let stick=any("移动摇杆")
         XCTAssertTrue(stick.waitForExistence(timeout: 7))
         let start=stick.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.5))
@@ -77,6 +80,12 @@ final class CCDAotaiAcceptance: XCTestCase {
         shot("03-ford")
         if app.buttons["暂停前行"].exists {
             tap(app.buttons["暂停前行"].firstMatch)
+            let canopy=surface.coordinate(withNormalizedOffset: CGVector(dx:0.74,dy:0.56))
+            let lifted=canopy.withOffset(CGVector(dx:-52,dy:-79))
+            canopy.press(forDuration:0.06,thenDragTo:lifted,withVelocity:.fast,thenHoldForDuration:0.1)
+            Thread.sleep(forTimeInterval:4)
+            shot("03b-ford-canopy")
+            lifted.press(forDuration:0.06,thenDragTo:canopy,withVelocity:.fast,thenHoldForDuration:0.1)
             let lookDown=surface.coordinate(withNormalizedOffset: CGVector(dx:0.71,dy:0.40))
             lookDown.press(forDuration:0.06,thenDragTo:lookDown.withOffset(CGVector(dx:-21,dy:38)),
                         withVelocity:.fast,thenHoldForDuration:0.1)
@@ -85,11 +94,13 @@ final class CCDAotaiAcceptance: XCTestCase {
                         withVelocity:.fast,thenHoldForDuration:0.1)
             tap(app.buttons["沿路前行"].firstMatch)
         }
-        Thread.sleep(forTimeInterval: 24)
+        Thread.sleep(forTimeInterval: 26)
         shot("05-wooded-ascent")
+        Thread.sleep(forTimeInterval: 23)
+        shot("05b-forest-interior")
         // Let most of the remaining stretch run without XCUI snapshot polling;
         // accessibility queries can interrupt the main run loop in Simulator.
-        Thread.sleep(forTimeInterval: 54)
+        Thread.sleep(forTimeInterval: 29)
         let arrived=containing("已到达 · 林下步道 · 370 / 370 m")
         if !arrived.waitForExistence(timeout: 56) {
             shot("06-did-not-arrive")
@@ -100,7 +111,9 @@ final class CCDAotaiAcceptance: XCTestCase {
         XCTAssertTrue(log.contains("input touch-move"))
         XCTAssertTrue(log.contains("input touch-look"))
         XCTAssertTrue(log.contains("complete progress="))
-        XCTAssertTrue(log.contains("route-pacing fps="))
+        let frameLog=try XCTUnwrap(log.components(separatedBy:"route-pacing fps=").last)
+        let fps=try XCTUnwrap(Double(frameLog.prefix(while: { $0.isNumber || $0=="." })))
+        XCTAssertGreaterThan(fps,24,"Whole trail average successful frame submissions per second")
         XCTAssertFalse(log.contains("LONGWANG runtime:"))
     }
 }

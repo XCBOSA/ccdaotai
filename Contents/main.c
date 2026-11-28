@@ -213,7 +213,7 @@ static void refresh(AutoTree root) {
 static void size_for_display(int *w,int *h) {
     // Cap drawable area, not the view or aspect ratio. HD sampling remains
     // above points without forcing a full 2x render on a 13-inch viewport.
-    const float scale=fminf(1.70f,sqrtf(1360000.f/((float)width*height)));
+    const float scale=fminf(1.85f,sqrtf(2080000.f/((float)width*height)));
     *w=(int)ceilf(width*scale);*h=(int)ceilf(height*scale);
 }
 static void tick(AutoTree root,AutoTree sender) {

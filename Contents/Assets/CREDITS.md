@@ -25,5 +25,12 @@ centreline fingerprint is preserved in the provenance record.
 
 ## Art
 
-Trees, rocks, lighting, water, and sky are native procedural geometry and shaders.
-No third-party photos, game textures, sound recordings, or commercial game assets are bundled.
+Trees, rocks, lighting, water, and sky use procedural geometry and shaders.
+The woods atlas uses CC0 materials already shipped by the original web project:
+
+- [Forest Ground 06](https://polyhaven.com/a/forest_ground_06) and [Grass Ground](https://polyhaven.com/a/grass_ground), Charlotte Baglioni / Poly Haven.
+- [Rock Ground 02](https://polyhaven.com/a/rock_ground_02), Poly Haven.
+- Bark material from [Fir Tree 01](https://polyhaven.com/a/fir_tree_01), Poly Haven; extracted by the web project's Penjing material pipeline. Only bark color is reused, not a tree model.
+
+The four diffuse textures are resampled and packed by `tools/bake-woods-materials.mjs`.
+The user's woodland reference photo is not bundled or used as a game texture.

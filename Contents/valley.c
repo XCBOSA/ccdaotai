@@ -91,6 +91,28 @@ static float grid_height(const Height *g,float x,float z) {
 float valley_height(const Valley *v,float x,float z) {
     return grid_height(inside(&v->near,x,z)?&v->near:&v->far,x,z);
 }
+void valley_sun_map(const Valley *v,float matrix[16]) {
+    // Align the long atlas axis with the trail in the light plane so its
+    // texels are spent on the valley corridor instead of empty corners.
+    const Vec f=unit(vec(.51f,-.56f,.64f));
+    const Waypoint a=v->route[0],b=v->route[v->route_count-1];
+    const Vec along=vec(b.x-a.x,b.y-a.y,b.z-a.z);
+    const Vec r=unit(cross(f,along)),u=cross(r,f),axes[]={r,u,f};
+    const float pad[]={38.f,40.f,95.f};
+    memset(matrix,0,16*sizeof *matrix);
+    for(int i=0;i<3;i++) {
+        float min=INFINITY,max=-INFINITY;
+        for(unsigned j=0;j<v->route_count;j++) {
+            const Waypoint p=v->route[j];
+            const float s=dot(axes[i],vec(p.x,p.y,p.z));
+            min=fminf(min,s);max=fmaxf(max,s);
+        }
+        min-=pad[i];max+=pad[i];const float scale=1.f/(max-min);
+        matrix[i]=axes[i].x*scale;matrix[4+i]=axes[i].y*scale;
+        matrix[8+i]=axes[i].z*scale;matrix[12+i]=-min*scale;
+    }
+    matrix[15]=1.f;
+}
 static Waypoint mix(Waypoint a,Waypoint b,float t) {
     return (Waypoint){a.x+(b.x-a.x)*t,a.z+(b.z-a.z)*t,a.y+(b.y-a.y)*t,
         a.width+(b.width-a.width)*t,a.metre+(b.metre-a.metre)*t};

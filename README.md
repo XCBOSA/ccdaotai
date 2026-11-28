@@ -15,7 +15,8 @@ Import the Git URL into a version of C Code Develop that supports custom SDL3 Me
 ## Data and architecture
 
 - `Contents/` is the complete runtime package. No code generator or dependency download runs in CCD.
-- The game uses a bounded route corridor, a 1-m reconstructed local mesh and a 32-m distant terrain mesh. They share an edge. The local terrain is split into 32-m render tiles held in one immutable GPU buffer for this short slice; walking does not generate or upload geometry.
+- The game uses a bounded route corridor, a 1-m reconstructed local mesh and a 32-m distant terrain mesh. They share an edge. The terrain and vegetation are generated at startup and then kept in immutable indexed buffers, with 32-m tile bounds used to cull unseen draws. Walking does not regenerate geometry.
+- Past the ford, the woods narrow around a rocky dirt tread, with multi-stem shrubs, exposed roots, bent trunks, overhanging branches and distinct two-sided leaves. Dappled sunlight comes from a static light-depth atlas baked from that same geometry. No extra forest render pass is needed during play.
 - Terrain and path are derived from the original hiking web game; the creek width, vegetation, and local terrain details are artistic reconstruction. This game is not a navigation aid.
 - Data attribution, source resolution, and license terms are in [Contents/Assets/CREDITS.md](Contents/Assets/CREDITS.md). The OSM-derived path is distributed separately from the game code.
 
@@ -29,8 +30,21 @@ clang -std=c11 -O2 -Wall -Wextra -Wpedantic \
 
 `tools/bake-valley.mjs` optionally regenerates the runtime data from the original web project. `Tests/CCDAotaiAcceptance.swift` and `tools/make-test-fixture.mjs` enable real touch/launch regression in the CCD host. The game's timing log reports successful SDL drawable submissions (not physical panel refreshes).
 
+After changing terrain, plant placement, or sun direction, regenerate the sun atlas:
+
+```sh
+clang -std=c11 -O2 -I Contents tools/bake-sun-map.c Contents/mesh.c Contents/valley.c \
+  -lm -o /tmp/ccdaotai-bake-sun
+(cd Contents && /tmp/ccdaotai-bake-sun Assets/woods-sun.rgba)
+```
+
+The current CCD bridge accepts a full texture mip per upload, not partial rows.
+Geometry uploads can still be chunked. Meshes drawn only in an occasional shadow
+pass may be evicted between those passes; baking the fixed sunlight avoids
+re-uploading off-screen forest tiles while walking.
+
 ## 试玩验收 / Playthrough
 
-在 iPad Pro 13-inch (M5) 模拟器里的 CCD 6.0.0 中，实际操作摇杆和视角、过溪并沿路完成试玩。手动控制后使用了沿路前行辅助，实际移动 **367.3 m**，跨过 **14 次** 32 m 地块边界；HUD 到达 **370 / 370 m**。1467 × 928 的 Metal drawable 上，99.09 秒内成功提交 4,351 帧，平均 **43.90 FPS**；帧间隔 P50 / P95 / P99 为 **19 / 33 / 141 ms**。这是一次模拟器测量，包含长帧，不代表实机表现。
+在 iPad Pro 13-inch (M5) 模拟器里的 CCD 6.0.0 中，实际操作摇杆和视角、过溪并沿路完成试玩。手动控制后使用了沿路前行辅助，实际移动 **368.5 m**，跨过 **14 次** 32 m 地块边界；HUD 到达 **370 / 370 m**。1814 × 1147 的 Metal drawable 上，101.31 秒内成功提交 4,799 帧，平均 **47.36 FPS**；帧间隔 P50 / P95 / P99 为 **19 / 24 / 68 ms**，本次游戏首帧约 **21.0 秒**。这是一次模拟器测量，包含长帧，不代表实机表现。
 
-精选素材来自这次运行的原始屏幕截图，位于 `Showcase/`，通过 Git LFS 分发，不是项目运行依赖。
+精选素材来自这次运行的原始屏幕截图，位于 `Showcase/`，以像素相同的无损 WebP 通过 Git LFS 分发，不裁切、不缩放，不是项目运行依赖。

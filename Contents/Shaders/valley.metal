@@ -8,6 +8,10 @@ struct CameraData {
     float4 upScale;
     float4 forwardDir;
 };
+struct ShadowData {
+    float4x4 matrix;
+    float4 texel;
+};
 struct Input {
     float3 at [[attribute(0)]];
     float4 color [[attribute(1)]];
@@ -59,6 +63,9 @@ float3 normalFromOct(float2 o) {
     float2 flat=o-edges*fold;
     return normalize(float3(flat.x,y,flat.y));
 }
+float2 tileUV(float2 uv,float2 tile) {
+    return tile*0.5+float2(0.0015)+fract(uv)*0.497;
+}
 vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(0)]]) {
     Varying o;
     float role=round(v.color.a*255.0);
@@ -80,7 +87,10 @@ vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(
     }
     return o;
 }
-fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[buffer(0)]]) {
+fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[buffer(0)]],
+    constant ShadowData &lightInfo [[buffer(1)]],
+    texture2d<float> surfaces [[texture(0)]],sampler surfaceSampler [[sampler(0)]],
+    texture2d<float> occluders [[texture(1)]],sampler shadeSampler [[sampler(1)]]) {
     float role=o.mat.x;
     if(role>4.5 && role<5.5) {
         return float4(saturate(skyColor(normalize(o.world))),1.0);
@@ -97,43 +107,53 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float alpha=1.0;
     if(role<0.5) {
         float region=hills(p*0.036+33.0);
-        float patch=noise2(p*0.59+17.0);
+        float patch=noise2(p*0.98+17.0);
         float slope=smoothstep(0.32,0.67,1.0-max(n.y,0.0));
-        float trail=smoothstep(0.08,0.88,o.mat.y);
+        float trail=smoothstep(0.43,0.91,o.mat.y+0.14*(patch-0.5));
         float cover=smoothstep(0.13,0.73,region)*0.75+patch*0.25;
         float3 fern=mix(float3(0.24,0.34,0.133),float3(0.412,0.475,0.235),cover);
         float3 soil=mix(float3(0.369,0.283,0.202),float3(0.61,0.52,0.36),patch);
         float3 scree=mix(float3(0.43,0.47,0.445),float3(0.63,0.63,0.574),region);
         color=mix(mix(fern,soil,trail),scree,slope*(1.0-trail*0.63));
-        if(dist<110.0) {
-            float m=noise2(p*13.4);
-            float cells=noise2(p*32.5+float2(4.1,7.5));
-            float gravel=smoothstep(0.65,0.82,noise2(p*5.8+9.78));
-            float detail=1.0-smoothstep(39.0,110.0,dist);
-            color=mix(color,color*(0.72+0.35*m+0.17*cells)
-                +gravel*trail*float3(0.104,0.1,0.087),detail);
-            float shade=o.color.g;
-            float foliage=noise2(p*0.19+21.7);
-            nl*=smoothstep(0.36,0.96,shade);
-            ambient*=mix(0.70,1.12,shade)*(0.90+0.17*foliage);
+        if(dist<112.0) {
+            float2 warp=(float2(patch,region)-0.5)*0.53;
+            float3 litter=surfaces.sample(surfaceSampler,tileUV(p*0.476+warp,float2(0,0))).rgb;
+            float3 tread=surfaces.sample(surfaceSampler,tileUV(p*0.72+warp*0.47,float2(1,0))).rgb;
+            float3 turf=surfaces.sample(surfaceSampler,tileUV(p*0.39+warp,float2(1,1))).rgb;
+            litter=litter*float3(0.87,0.94,0.89);
+            tread=tread*float3(0.90,0.85,0.76);
+            turf=mix(turf,turf*fern*2.5,0.24);
+            float woods=saturate(o.color.b);
+            float3 under=mix(turf,litter,woods);
+            float3 realGround=mix(under,mix(tread,litter,0.20),max(trail,slope*0.7));
+            color=mix(color,realGround,1.0-smoothstep(33.0,112.0,dist));
+            ambient*=mix(1.03,0.86,woods);
         }
     } else if(role<1.5) {
-        float tex=noise2(p*4.1+o.world.yy*5.17);
-        float strata=noise2(float2((o.world.x+o.world.z)*8.0,o.world.y*14.0+tex*2.9));
+        float2 stoneUV=o.world.xy*2.4;
+        if(abs(n.z)<abs(n.x)) {stoneUV=o.world.zy*2.4;}
+        if(abs(n.y)>0.65) {stoneUV=p*2.4;}
+        float3 grain=surfaces.sample(surfaceSampler,tileUV(stoneUV,float2(1,0))).rgb;
         float cover=noise2(p*2.6+29.3)*smoothstep(0.25,0.73,n.y);
-        color=mix(color*(0.76+strata*0.31),float3(0.34,0.39,0.255),cover*0.61);
+        color=mix(grain*float3(0.89,0.91,0.87),float3(0.235,0.28,0.178),cover*0.43);
     } else if(role<2.5) {
-        float bark=hills(float2(o.world.x*32.0+o.world.z*38.0,o.world.y*2.5));
-        color*=0.60+bark*0.74;
+        float3 grainA=surfaces.sample(surfaceSampler,tileUV(o.world.xy*float2(1.62,0.76),float2(0,1))).rgb;
+        float3 grainB=surfaces.sample(surfaceSampler,tileUV(o.world.zy*float2(1.62,0.76),float2(0,1))).rgb;
+        float3 bark=mix(grainA,grainB,smoothstep(0.19,0.78,abs(n.x)));
+        float grey=dot(bark,float3(0.299,0.587,0.114));
+        color=mix(bark,float3(grey),0.43)*0.76+color*0.27;
     } else if(role<3.5) {
-        float2 leaves=p*6.5+o.world.yy*float2(2.8,6.7);
-        float mid=hills(leaves);
-        float bright=noise2(leaves*4.17+10.5);
-        float clump=noise2(p*0.75+o.world.yy*1.81);
-        color*=0.52+0.56*mid+0.39*bright+0.33*clump;
-        color+=float3(0.106,0.125,0.022)*smoothstep(0.49,0.95,mid);
-        ambient=0.61+0.36*saturate(n.y+0.1);
-        nl=max(nl,0.28*max(-dot(n,sun),0.0));
+        // A thin leaf seen from either side. Vein and shadow colors are
+        // already baked into its vertices. No world-space blur on the crown.
+        n*=step(0.0,dot(n,v))*2.0-1.0;
+        float facingSun=dot(n,sun);
+        float through=max(-facingSun,0.0);
+        float glint=saturate(dot(n,normalize(sun+v)));
+        float g2=glint*glint;
+        color+=color*float3(0.93,0.81,0.30)*(through*0.67);
+        color+=float3(0.15,0.15,0.08)*(g2*g2*g2*0.19);
+        ambient=0.74+0.18*abs(n.y);
+        nl=max(facingSun,0.0);
     } else if(role<4.5) {
         float t=c.eyeTime.w;
         float wA=p.x*2.6+p.y*1.14+t*2.9;
@@ -160,15 +180,34 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         nl=abs(dot(n,sun))*0.51;
     } else if(role<7.5) {
         color*=0.73+0.42*noise2(float2(p.x*35.0+p.y*43.0,o.world.y*1.9));
-    } else if(role<8.5) {
-        ambient=0.98;
     } else {
-        float light=noise2(o.world.xz*11.0+o.world.yy*12.4);
-        color*=0.88+0.29*light;
-        ambient=0.82;nl=abs(dot(n,sun))*0.49;
+        ambient=0.98;
     }
-    float3 direct=float3(1.0,0.885,0.69)*nl*0.365;
-    float3 light=(float3(0.878,0.942,1.0)*ambient+direct);
+    float shade=1.0;
+    float4 litPoint=lightInfo.matrix*float4(o.world,1.0);
+    float2 lightUV=litPoint.xy;
+    float edge=max(abs(lightUV.x-0.5),abs(lightUV.y-0.5));
+    if(edge<0.498 && litPoint.z>0.005 && litPoint.z<0.995 && role<8.0 && role!=4.0) {
+        float2 px=lightInfo.texel.xy;
+        float2 cell=lightUV/px-0.5;
+        float2 weight=fract(cell);
+        float2 corner=(floor(cell)+0.5)*px;
+        float bias=mix(0.00036,0.00165,1.0-saturate(abs(dot(n,sun))));
+        float at=litPoint.z-bias;
+        // The landscape and its sun are static. Compare against the exact
+        // mesh baked offline, without drawing the entire forest twice.
+        float2 decode=float2(256.0,1.0)/257.0;
+        float d0=dot(occluders.sample(shadeSampler,corner).rg,decode);
+        float d1=dot(occluders.sample(shadeSampler,corner+float2(px.x,0.0)).rg,decode);
+        float d2=dot(occluders.sample(shadeSampler,corner+float2(0.0,px.y)).rg,decode);
+        float d3=dot(occluders.sample(shadeSampler,corner+px).rg,decode);
+        float occlusion=mix(mix(step(at,d0),step(at,d1),weight.x),
+            mix(step(at,d2),step(at,d3),weight.x),weight.y);
+        shade=mix(1.0,occlusion,1.0-smoothstep(0.435,0.497,edge));
+    }
+    float3 direct=float3(1.0,0.888,0.72)*nl*0.59*shade;
+    float hemi=(role>3.5 && role<4.5)?1.0:mix(0.73,1.0,shade);
+    float3 light=(float3(0.879,0.935,1.0)*ambient*hemi+direct);
     float3 lit=color*light;
     float heightFog=exp(-max(0.0, (o.world.y+13.0))*0.0064);
     float density=0.00108+heightFog*0.00127;

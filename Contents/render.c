@@ -8,20 +8,25 @@
 #include <string.h>
 
 typedef struct {float matrix[16],eye[4],right[4],up[4],forward[4];} Camera;
+typedef struct {float matrix[16],texel[4];} Shadows;
+enum { MATERIAL_SIDE=1024 };
 static SDL_Window *window;
 static SDL_GPUDevice *gpu;
-static SDL_GPUGraphicsPipeline *pipeline;
-static SDL_GPUBuffer *buffer;
-static SDL_GPUTexture *depth;
-static Span sky,far,water,near[TILE_LIMIT];
-static unsigned near_count,depth_w,depth_h,asset_size,row_size;
-static int initialized,primed,surface_w,surface_h;
+static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline;
+static SDL_GPUBuffer *buffer,*index_buffer;
+static SDL_GPUTexture *depth,*materials,*sun_map;
+static SDL_GPUSampler *material_sampler,*shadow_sampler;
+static Shadows light_data;
+static Span sky,far,props,water,near[TILE_LIMIT];
+static unsigned near_count,depth_w,depth_h;
+static int initialized,surface_w,surface_h;
 static char diagnostic[360];
 
 static SDL_GPUShader *shader(const char *code,size_t n,const char *entry,SDL_GPUShaderStage stage) {
     const SDL_GPUShaderCreateInfo info={
         .code=(const Uint8 *)code,.code_size=n,.entrypoint=entry,.format=SDL_GPU_SHADERFORMAT_MSL,
-        .stage=stage,.num_uniform_buffers=1
+        .stage=stage,.num_uniform_buffers=stage==SDL_GPU_SHADERSTAGE_FRAGMENT?2u:1u,
+        .num_samplers=stage==SDL_GPU_SHADERSTAGE_FRAGMENT?2u:0u
     };
     return SDL_CreateGPUShader(gpu,&info);
 }
@@ -44,17 +49,17 @@ static int setup(void) {
         {2,0,SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2,offsetof(Vertex,oct)},
     };
     const SDL_GPUVertexBufferDescription binding={0,sizeof(Vertex),SDL_GPU_VERTEXINPUTRATE_VERTEX,0};
-    const SDL_GPUColorTargetDescription target={
+    SDL_GPUColorTargetDescription target={
         .format=SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM,
         .blend_state={
             .src_color_blendfactor=SDL_GPU_BLENDFACTOR_SRC_ALPHA,
             .dst_color_blendfactor=SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
             .color_blend_op=SDL_GPU_BLENDOP_ADD,.src_alpha_blendfactor=SDL_GPU_BLENDFACTOR_ONE,
             .dst_alpha_blendfactor=SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
-            .alpha_blend_op=SDL_GPU_BLENDOP_ADD,.enable_blend=true
+            .alpha_blend_op=SDL_GPU_BLENDOP_ADD,.enable_blend=false
         }
     };
-    const SDL_GPUGraphicsPipelineCreateInfo info={
+    SDL_GPUGraphicsPipelineCreateInfo info={
         .vertex_shader=v,.fragment_shader=p,.primitive_type=SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
         .vertex_input_state={&binding,1,attrs,3},
         .rasterizer_state={.enable_depth_clip=true},
@@ -63,47 +68,117 @@ static int setup(void) {
             .depth_stencil_format=SDL_GPU_TEXTUREFORMAT_D32_FLOAT,.has_depth_stencil_target=true}
     };
     pipeline=SDL_CreateGPUGraphicsPipeline(gpu,&info);
+    if(pipeline) {
+        target.blend_state.enable_blend=true;
+        info.depth_stencil_state.enable_depth_write=false;
+        water_pipeline=SDL_CreateGPUGraphicsPipeline(gpu,&info);
+    }
     SDL_ReleaseGPUShader(gpu,p);SDL_ReleaseGPUShader(gpu,v);
-    return pipeline!=NULL;
+    return pipeline!=NULL && water_pipeline!=NULL;
+}
+static int art_texture(SDL_GPUTexture **texture,unsigned width,unsigned height,const char *path) {
+    const unsigned bytes=width*height*4u;
+    const SDL_GPUTextureCreateInfo target={.type=SDL_GPU_TEXTURETYPE_2D,.format=SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+        .usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,.width=width,.height=height,
+        .layer_count_or_depth=1,.num_levels=1,.sample_count=SDL_GPU_SAMPLECOUNT_1};
+    *texture=SDL_CreateGPUTexture(gpu,&target);
+    if(!*texture)return 0;
+    // CCD's SDL3 bridge accepts only a complete mip for textures. The
+    // row-batching used by vertex/index buffers cannot be used here.
+    const SDL_GPUTransferBufferCreateInfo info={SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes,0};
+    SDL_GPUTransferBuffer *staging=SDL_CreateGPUTransferBuffer(gpu,&info);
+    if(!staging)return 0;
+    FILE *f=fopen(path,"rb");
+    void *dst=f?SDL_MapGPUTransferBuffer(gpu,staging,false):NULL;
+    int ok=dst && fread(dst,1,bytes,f)==bytes && fgetc(f)==EOF && !ferror(f);
+    if(!ok && (!f || dst))SDL_SetError("无法加载山林图集 %s (%u bytes)",path,bytes);
+    if(dst)SDL_UnmapGPUTransferBuffer(gpu,staging);
+    if(f)fclose(f);
+    if(ok) {
+        SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
+        SDL_GPUCopyPass *pass=cmd?SDL_BeginGPUCopyPass(cmd):NULL;
+        if(pass) {
+            const SDL_GPUTextureTransferInfo from={.transfer_buffer=staging,.pixels_per_row=width,.rows_per_layer=height};
+            const SDL_GPUTextureRegion to={.texture=*texture,.w=width,.h=height,.d=1};
+            SDL_UploadToGPUTexture(pass,&from,&to,false);
+            SDL_EndGPUCopyPass(pass);ok=SDL_SubmitGPUCommandBuffer(cmd);
+        } else { if(cmd)SDL_CancelGPUCommandBuffer(cmd);ok=0; }
+    }
+    SDL_ReleaseGPUTransferBuffer(gpu,staging);
+    return ok;
+}
+static int art_textures(const Valley *world) {
+    if(!art_texture(&materials,MATERIAL_SIDE,MATERIAL_SIDE,"Assets/woods-materials.rgba") ||
+       !art_texture(&sun_map,SUN_MAP_W,SUN_MAP_H,"Assets/woods-sun.rgba"))return 0;
+    SDL_GPUSamplerCreateInfo sampler={.min_filter=SDL_GPU_FILTER_LINEAR,.mag_filter=SDL_GPU_FILTER_LINEAR,
+        .address_mode_u=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,.address_mode_v=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
+    material_sampler=SDL_CreateGPUSampler(gpu,&sampler);
+    sampler.min_filter=sampler.mag_filter=SDL_GPU_FILTER_NEAREST;
+    shadow_sampler=SDL_CreateGPUSampler(gpu,&sampler);
+    valley_sun_map(world,light_data.matrix);
+    light_data.texel[0]=1.f/SUN_MAP_W;light_data.texel[1]=1.f/SUN_MAP_H;
+    return material_sampler && shadow_sampler;
+}
+static int wire_fits(const Mesh *mesh,Span span) {
+    if(!span.count || span.first>=mesh->index_count || span.count>mesh->index_count-span.first)return 0;
+    uint32_t lo=UINT32_MAX,hi=0;
+    for(unsigned i=span.first;i<span.first+span.count;i++) {
+        const uint32_t n=mesh->indices[i];
+        if(n>=mesh->used)return 0;
+        if(n<lo)lo=n;
+        if(n>hi)hi=n;
+    }
+    const size_t bytes=(size_t)(hi-lo+1)*sizeof(Vertex)+(size_t)span.count*4+32;
+    return bytes<8u*1024u*1024u;
+}
+static int upload_data(SDL_GPUBuffer **out,SDL_GPUBufferUsageFlags usage,const void *data,unsigned bytes) {
+    const unsigned chunk=bytes<4194304u?bytes:4194304u;
+    const SDL_GPUBufferCreateInfo info={usage,bytes,0};
+    const SDL_GPUTransferBufferCreateInfo transfer_info={SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,chunk,0};
+    *out=SDL_CreateGPUBuffer(gpu,&info);
+    SDL_GPUTransferBuffer *staging=*out?SDL_CreateGPUTransferBuffer(gpu,&transfer_info):NULL;
+    if(!staging)return 0;
+    // CCD snapshots each queued copy. Bound staging and copy snapshots
+    // without changing the tree mesh or its final, immutable draw ranges.
+    int ok=1;
+    for(unsigned at=0;ok && at<bytes;) {
+        const unsigned size=bytes-at<chunk?bytes-at:chunk;
+        void *dst=SDL_MapGPUTransferBuffer(gpu,staging,false);
+        if(!dst){ok=0;break;}
+        memcpy(dst,(const uint8_t *)data+at,size);
+        SDL_UnmapGPUTransferBuffer(gpu,staging);
+        SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
+        SDL_GPUCopyPass *pass=cmd?SDL_BeginGPUCopyPass(cmd):NULL;
+        if(!pass){if(cmd)SDL_CancelGPUCommandBuffer(cmd);ok=0;break;}
+        const SDL_GPUTransferBufferLocation from={staging,0};
+        const SDL_GPUBufferRegion to={*out,at,size};
+        SDL_UploadToGPUBuffer(pass,&from,&to,false);
+        SDL_EndGPUCopyPass(pass);
+        ok=SDL_SubmitGPUCommandBuffer(cmd);
+        at+=size;
+    }
+    SDL_ReleaseGPUTransferBuffer(gpu,staging);
+    return ok;
 }
 static int upload(const Valley *world) {
     Mesh mesh={0};Uint64 start=SDL_GetTicksNS();
     if(!mesh_build(&mesh,world)){mesh_free(&mesh);return SDL_SetError("龙王河谷几何超过预算");}
-    sky=mesh.sky;far=mesh.far;water=mesh.water;
-    near_count=mesh.near_count;row_size=(world->near.w-1)/TRAIL_TILE;
-    // Per-draw wire copies include one 32-bit index per submitted vertex.
-    const unsigned max_span=(8u*1024u*1024u-32u)/(sizeof(Vertex)+4u);
-    if(!row_size || !near_count || near_count%row_size || far.count>max_span || water.count>max_span) {
-        mesh_free(&mesh);return SDL_SetError("地形批次超出宿主预算");
-    }
-    for(unsigned i=0;i<near_count;i+=row_size) {
-        const Span a=mesh.near[i],b=mesh.near[i+row_size-1];
-        if(b.first+b.count-a.first<=max_span)continue;
-        mesh_free(&mesh);return SDL_SetError("近景批次超出宿主预算");
-    }
+    sky=mesh.sky;far=mesh.far;props=mesh.props;water=mesh.water;
+    near_count=mesh.near_count;
+    int fits=near_count && wire_fits(&mesh,sky) && wire_fits(&mesh,far)
+        && wire_fits(&mesh,props) && wire_fits(&mesh,water);
+    for(unsigned i=0;fits && i<near_count;i++)fits=wire_fits(&mesh,mesh.near[i]);
+    if(!fits){mesh_free(&mesh);return SDL_SetError("地形批次超出宿主预算");}
     memcpy(near,mesh.near,near_count*sizeof(*near));
-    unsigned bytes=mesh.used*sizeof(Vertex);asset_size=mesh.used;
-    const SDL_GPUBufferCreateInfo info={SDL_GPU_BUFFERUSAGE_VERTEX,bytes,0};
-    const SDL_GPUTransferBufferCreateInfo transfer_info={SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,bytes,0};
-    buffer=SDL_CreateGPUBuffer(gpu,&info);
-    SDL_GPUTransferBuffer *staging=buffer?SDL_CreateGPUTransferBuffer(gpu,&transfer_info):NULL;
-    void *dst=staging?SDL_MapGPUTransferBuffer(gpu,staging,false):NULL;
-    if(!dst){if(staging)SDL_ReleaseGPUTransferBuffer(gpu,staging);mesh_free(&mesh);return 0;}
-    memcpy(dst,mesh.vertices,bytes);mesh_free(&mesh);
-    SDL_UnmapGPUTransferBuffer(gpu,staging);
-    SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
-    SDL_GPUCopyPass *pass=cmd?SDL_BeginGPUCopyPass(cmd):NULL;
-    if(pass) {
-        const SDL_GPUTransferBufferLocation from={staging,0};
-        const SDL_GPUBufferRegion to={buffer,0,bytes};
-        SDL_UploadToGPUBuffer(pass,&from,&to,false);
-        SDL_EndGPUCopyPass(pass);
-    } else if(cmd)SDL_CancelGPUCommandBuffer(cmd);
-    int ok=pass && SDL_SubmitGPUCommandBuffer(cmd);
-    SDL_ReleaseGPUTransferBuffer(gpu,staging);
+    const unsigned vertex_bytes=mesh.used*sizeof(Vertex),index_bytes=mesh.index_count*sizeof(uint32_t);
+    const unsigned vertices=mesh.used,indices=mesh.index_count;
+    int ok=upload_data(&buffer,SDL_GPU_BUFFERUSAGE_VERTEX,mesh.vertices,vertex_bytes);
+    free(mesh.vertices);mesh.vertices=NULL;
+    if(ok)ok=upload_data(&index_buffer,SDL_GPU_BUFFERUSAGE_INDEX,mesh.indices,index_bytes);
+    mesh_free(&mesh);
     if(ok) {
-        printf("LONGWANG geometry vertices=%u tiles=%u vertex-buffer=%.2fMiB build-upload=%.1fms\n",
-            asset_size,near_count,(double)bytes/1048576.,(double)(SDL_GetTicksNS()-start)/1000000.);
+        printf("LONGWANG geometry vertices=%u triangles=%u tiles=%u mesh-buffers=%.2fMiB build-upload=%.1fms\n",
+            vertices,indices/3,near_count,(double)(vertex_bytes+index_bytes)/1048576.,(double)(SDL_GetTicksNS()-start)/1000000.);
         fflush(stdout);
     }
     return ok;
@@ -120,6 +195,7 @@ int video_open(int width,int height,const Valley *world) {
     window=SDL_CreateWindow("龙王河谷",width,height,SDL_WINDOW_RESIZABLE);
     if(!window || !SDL_ClaimWindowForGPUDevice(gpu,window))goto error;
     stage="Metal 光影";if(!setup())goto error;
+    stage="山林材质";if(!art_textures(world))goto error;
     stage="地形上传";if(!upload(world))goto error;
     surface_w=width;surface_h=height;
     return 1;
@@ -129,15 +205,22 @@ error:
 }
 void video_close(void) {
     if(depth)SDL_ReleaseGPUTexture(gpu,depth);
+    if(materials)SDL_ReleaseGPUTexture(gpu,materials);
+    if(sun_map)SDL_ReleaseGPUTexture(gpu,sun_map);
+    if(material_sampler)SDL_ReleaseGPUSampler(gpu,material_sampler);
+    if(shadow_sampler)SDL_ReleaseGPUSampler(gpu,shadow_sampler);
     if(buffer)SDL_ReleaseGPUBuffer(gpu,buffer);
+    if(index_buffer)SDL_ReleaseGPUBuffer(gpu,index_buffer);
     if(pipeline)SDL_ReleaseGPUGraphicsPipeline(gpu,pipeline);
+    if(water_pipeline)SDL_ReleaseGPUGraphicsPipeline(gpu,water_pipeline);
     if(window){
         if(gpu)SDL_ReleaseWindowFromGPUDevice(gpu,window);
         SDL_DestroyWindow(window);
     }
     if(gpu)SDL_DestroyGPUDevice(gpu);
     if(initialized)SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    depth=NULL;buffer=NULL;pipeline=NULL;window=NULL;gpu=NULL;initialized=primed=0;depth_w=depth_h=0;
+    depth=NULL;buffer=index_buffer=NULL;pipeline=water_pipeline=NULL;window=NULL;gpu=NULL;initialized=0;depth_w=depth_h=0;
+    materials=sun_map=NULL;material_sampler=shadow_sampler=NULL;
     surface_w=surface_h=0;
 }
 const char *video_error(void) { return diagnostic; }
@@ -157,12 +240,12 @@ int video_resize(int width,int height) {
     }
     if(replacement && SDL_ClaimWindowForGPUDevice(gpu,replacement)) {
         if(old)SDL_DestroyWindow(old);
-        window=replacement;surface_w=width;surface_h=height;primed=0;return 1;
+        window=replacement;surface_w=width;surface_h=height;return 1;
     }
     if(replacement)SDL_DestroyWindow(replacement);
     if(!old)old=SDL_CreateWindow("龙王河谷",surface_w,surface_h,SDL_WINDOW_RESIZABLE);
     if(old && SDL_ClaimWindowForGPUDevice(gpu,old)) {
-        window=old;primed=0;return 0;
+        window=old;return 0;
     }
     if(old)SDL_DestroyWindow(old);
     window=NULL;return -1;
@@ -198,7 +281,25 @@ static Camera camera(const Walker *p,float aspect,float time) {
     return c;
 }
 static void draw(SDL_GPURenderPass *pass,Span s) {
-    if(s.count)SDL_DrawGPUPrimitives(pass,s.count,1,s.first,0);
+    if(s.count)SDL_DrawGPUIndexedPrimitives(pass,s.count,1,s.first,0,0);
+}
+static Vec xyz(const float v[4]) {return vec(v[0],v[1],v[2]);}
+static int outside(Vec normal, Vec center, Vec extent) {
+    const float radius=fabsf(normal.x)*extent.x+fabsf(normal.y)*extent.y+fabsf(normal.z)*extent.z;
+    return dot(normal,center)>radius+3.f;
+}
+static int sees_tile(const Camera *camera,Span s) {
+    const Vec center=plus(s.center,xyz(camera->eye),-1);
+    const Vec r=xyz(camera->right),u=xyz(camera->up),f=xyz(camera->forward);
+    const float x=camera->right[3],y=camera->up[3];
+    return !outside(plus(r,f,-x),center,s.half) && !outside(plus(vec(-r.x,-r.y,-r.z),f,-x),center,s.half)
+        && !outside(plus(u,f,-y),center,s.half) && !outside(plus(vec(-u.x,-u.y,-u.z),f,-y),center,s.half)
+        && !outside(vec(-f.x,-f.y,-f.z),center,s.half);
+}
+static void bind_mesh(SDL_GPURenderPass *pass) {
+    const SDL_GPUBufferBinding vb={buffer,0},ib={index_buffer,0};
+    SDL_BindGPUVertexBuffers(pass,0,&vb,1);
+    SDL_BindGPUIndexBuffer(pass,&ib,SDL_GPU_INDEXELEMENTSIZE_32BIT);
 }
 int video_draw(const Walker *w,float clock) {
     if(!window)return -1;
@@ -218,25 +319,23 @@ int video_draw(const Walker *w,float clock) {
     SDL_BindGPUGraphicsPipeline(pass,pipeline);
     SDL_PushGPUVertexUniformData(cmd,0,&c,sizeof c);
     SDL_PushGPUFragmentUniformData(cmd,0,&c,sizeof c);
-    const SDL_GPUBufferBinding vb={buffer,0};
-    SDL_BindGPUVertexBuffers(pass,0,&vb,1);
+    SDL_PushGPUFragmentUniformData(cmd,1,&light_data,sizeof light_data);
+    const SDL_GPUTextureSamplerBinding textures[]={{materials,material_sampler},{sun_map,shadow_sampler}};
+    SDL_BindGPUFragmentSamplers(pass,0,textures,2);
+    bind_mesh(pass);
     draw(pass,far);
-    float fx=sinf(w->yaw),fz=-cosf(w->yaw);
-    for(unsigned i=0;i<near_count;i+=row_size) {
-        const Span a=near[i],b=near[i+row_size-1];
-        float dx=(a.x+b.x)*.5f-w->foot.x,dz=a.z-w->foot.z;
-        // CCD caches uploads by exact draw range and enforces its mesh wire
-        // byte limit. Always draw fixed batches; prewarm all of them before
-        // the very first frame so no movement requires a fresh mesh.
-        if(primed && dx*fx+dz*fz < -(a.radius+(b.x-a.x)*.5f))continue;
-        draw(pass,(Span){.first=a.first,.count=b.first+b.count-a.first});
+    for(unsigned i=0;i<near_count;i++) {
+        const Span a=near[i];
+        // Keep resident ranges stable near the camera, but never upload the
+        // forest behind the walker just to compute a static shadow.
+        if(!sees_tile(&c,a))continue;
+        draw(pass,a);
     }
-    const Span last=near[near_count-1];
-    draw(pass,(Span){.first=last.first+last.count,.count=water.first-last.first-last.count});
-    draw(pass,water);
+    draw(pass,props);
     // Depth rejects the full-screen sky wherever opaque geometry was drawn.
     draw(pass,sky);
+    SDL_BindGPUGraphicsPipeline(pass,water_pipeline);
+    draw(pass,water);
     SDL_EndGPURenderPass(pass);
-    if(!SDL_SubmitGPUCommandBuffer(cmd))return -1;
-    primed=1;return 1;
+    return SDL_SubmitGPUCommandBuffer(cmd)?1:-1;
 }
