@@ -300,14 +300,22 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
             const float2 uv=float2((az*1023.0+.5)/1024.0,row/384.0);
             const float4 terrain=reflectedScene.sample(reflectedSampler,uv);
             reflection=mix(reflection,terrain.rgb,terrain.a);
+            const float3 pool=mix(float3(.026,.075,.124),float3(.054,.136,.172),edge);
+            color=mix(pool,reflection*float3(.58,.68,.78),fresnel)
+                +float3(.64,.71,.67)*pow(saturate(dot(ray,sun)),120.0)*.29;
+            alpha=.92+.075*fresnel;
         } else {
+            // Shallow springs are clear over stone, not miniature opaque
+            // alpine lakes. Reflection strengthens only at grazing angles.
             const float horizon=smoothstep(.0,.24,ray.y);
-            reflection=mix(float3(.107,.169,.176),reflection,horizon);
+            const float flecks=.90+.10*sin(p.x*10.8-p.y*15.1+t*2.4+twist);
+            reflection=mix(float3(.133,.177,.156),reflection,horizon);
+            color=mix(float3(.145,.199,.154)*flecks,
+                reflection*float3(.78,.86,.81),fresnel)
+                +float3(.54,.59,.51)*pow(saturate(dot(ray,sun)),145.0)*.16;
+            alpha=.33+.52*fresnel;
         }
-        const float3 pool=mix(float3(.026,.075,.124),float3(.054,.136,.172),edge);
-        color=mix(pool,reflection*float3(.58,.68,.78),fresnel)
-            +float3(.64,.71,.67)*pow(saturate(dot(ray,sun)),120.0)*.29;
-        ambient=1;nl=0;alpha=.92+.075*fresnel;
+        ambient=1;nl=0;
     } else if(role>12.5 && role<13.5) {
         const float2 grain=float2(p.x*3.2+p.y*1.7,o.world.y*.55);
         const float3 sample=surfaces.sample(surfaceSampler,tileUV(grain,float2(0,1))).rgb;

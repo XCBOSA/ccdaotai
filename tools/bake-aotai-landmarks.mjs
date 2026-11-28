@@ -1,5 +1,17 @@
 // Convert the source project's hand-authored, photo-oriented scene meshes.
 // No photos, textures from reference photos, or Babylon runtime are packaged.
+export function poolCut(p){
+    return {minX:2*Math.floor((p.minX-.02)/2),minZ:2*Math.floor((p.minZ-.02)/2),
+        maxX:2*Math.ceil((p.maxX+.02)/2),maxZ:2*Math.ceil((p.maxZ+.02)/2),bed:p.level-.15};
+}
+export function cutTerrain(p,x,z,h){
+    const dx=Math.max(p.minX-x,x-p.maxX,0);
+    const dz=Math.max(p.minZ-z,z-p.maxZ,0);
+    const t=Math.min(1,Math.hypot(dx,dz)/3.6);
+    const weight=1-t*t*(3-2*t);
+    return Math.min(h,h+(p.bed-h)*weight);
+}
+
 export function bakeLandmarks(src,world,origin,sites,ground) {
     const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14 };
     const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
@@ -17,6 +29,30 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
     const chunks=[];
     const info={};
     const collision=new Map();
+    const pools=[];
+    function recordPool(id,g){
+        // Use the flat catchment faces, not the narrow jet above them. A
+        // near-horizontal tube cap can be quantized away and is not a pond.
+        const p=g.positions;
+        let minX=Infinity,minZ=Infinity,maxX=-Infinity,maxZ=-Infinity,level=Infinity;
+        for(let i=0;i<g.indices.length;i+=3){
+            const a=g.indices[i]*3,b=g.indices[i+1]*3,c=g.indices[i+2]*3;
+            if(p[a+1]!==p[b+1]||p[a+1]!==p[c+1])continue;
+            if(Math.abs((p[b]-p[a])*(p[c+2]-p[a+2])-(p[c]-p[a])*(p[b+2]-p[a+2]))<.0005)continue;
+            if(p[a+1]>level)continue;
+            if(p[a+1]<level){
+                level=p[a+1];minX=minZ=Infinity;maxX=maxZ=-Infinity;
+            }
+            for(const j of [a,b,c]){
+                minX=Math.min(minX,p[j]);maxX=Math.max(maxX,p[j]);
+                minZ=Math.min(minZ,p[j+2]);maxZ=Math.max(maxZ,p[j+2]);
+            }
+        }
+        if(!Number.isFinite(level)||maxX-minX<.4||maxZ-minZ<.4)throw Error('Missing flat catchment '+id);
+        const pool={id,minX:minX-origin[0],minZ:minZ-origin[2],
+            maxX:maxX-origin[0],maxZ:maxZ-origin[2],level:level-origin[1]};
+        pools.push(pool);return pool;
+    }
     function solidTriangle(a,b,c){
         const ax=a[0]-origin[0],az=a[2]-origin[2];
         const bx=b[0]-a[0],bz=b[2]-a[2],cx=c[0]-a[0],cz=c[2]-a[2];
@@ -104,10 +140,19 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
         }
         commit();
     };
-    const springs=(id,g,palette=(_,i)=>rock(f(g.rocks,i,1)))=>{
+    const springs=(id,g,palette=(_,i)=>rock(f(g.rocks,i,1)),poolId=id)=>{
         tagGeo(id,g.rocks,palette);
         tagGeo(id,g.water,()=>water,{water:true});
-        tagGeo(id,g.outlet,()=>water,{water:true});
+        const pool=recordPool(poolId,g.water);
+        // The archived outlet contains rootlets and, at 2800, a dark
+        // improvised pipe with a blue neck. None of that is a water surface.
+        tagGeo(id,g.outlet,(g,i)=>{
+            const kind=f(g,i,0);
+            if(kind===3)return tint([44,47,46],'paint');
+            if(kind===4)return tint([51,94,110],'paint');
+            return wood(.33+f(g,i,1)*.20);
+        },{noCollision:true});
+        return pool;
     };
     const transformPlant=(p,n,t,y)=>{
         const c=Math.cos(t.yaw),s=Math.sin(t.yaw);
@@ -171,7 +216,15 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
         return tag===3?tint([52,45,35],'stone'):tag>3?wood(.05):tint([156,153,132],'stone',.82+f(g,i,1)*.34);
     });
     springs('shuiwozi-spring',src.shuiGeometry(ground,true));
-    springs('camp2800',src.camp2800Geometry(ground,true));
+    const campSpring=src.camp2800Geometry(ground,true);
+    const spring2800=sites.find(s=>s.id==='spring2800');
+    const mouth=(g,i)=>Math.hypot(g.positions[i*3]-origin[0]-spring2800.x,
+        g.positions[i*3+2]-origin[2]-spring2800.z);
+    const pool2800=springs('camp2800',campSpring,(g,i)=>{
+        const tone=f(g,i,1);
+        return mouth(g,i)<1.65?tint([115,119,94],'stone',.75+tone*.31):rock(tone);
+    },'spring2800');
+    buildSpringSedges(spring2800,pool2800);
     springs('nantian-spring',src.nantianGeometry(ground,true));
     springs('xiyuan-spring',src.xiyuanGeometry(ground,true),(g,i)=>{
         const id=f(g,i,0),detail=f(g,i,1);
@@ -198,6 +251,43 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
     buildLakeBuildings();
     buildRiverSites();
     buildFeijiMemorial();
+
+    function buildSpringSedges(p,pool){
+        const cut=poolCut(pool),base=pool.level+origin[1];
+        const art=new src.SiteMeshBuilder({x:p.x+origin[0],z:p.z+origin[2],base});
+        const sample=(x,z)=>Math.round(16*cutTerrain(cut,x,z,ground(x+origin[0],z+origin[2])-origin[1]))/16;
+        // This site is independent of the main tread. Match the triangles of
+        // the quantized upper terrain for the end of each tussock's roots.
+        const soil=(x,z)=>{
+            const i=Math.floor(x*.5)*2,j=Math.floor(z*.5)*2;
+            const u=(x-i)*.5,v=(z-j)*.5,b=sample(i+2,j),c=sample(i,j+2);
+            if(u+v<=1) {
+                const a=sample(i,j);return a+(b-a)*u+(c-a)*v;
+            }
+            const d=sample(i+2,j+2);return d+(c-d)*(1-u)+(b-d)*(1-v);
+        };
+        // The reference shows hanging straw and living sedges matted over
+        // earth and rock. Keep the narrow outlet and foreground water open.
+        const tufts=[[-.96,.05],[-.82,.46],[-.58,.98],[-.29,1.29],[.33,1.26],
+            [.69,1.1],[.91,.69],[1.01,.29],[-1.21,-.56],[1.16,-.68],
+            [-1.53,.55],[1.51,.90],[-.76,1.55],[.65,1.79],[-1.64,1.25]];
+        for(const [j,[u,v]] of tufts.entries()){
+            for(let i=0;i<48;i++){
+                const a=art.rand()*6.283,r=.22*Math.sqrt(art.rand()),x=u+Math.cos(a)*r,z=v+Math.sin(a)*r;
+                const y=soil(p.x+x,p.z+z)-pool.level-.03;
+                const scale=.22+.39*art.rand(),lean=.16+.31*art.rand(),dir=a+j*.12;
+                const dx=Math.cos(dir)*lean,dz=Math.sin(dir)*lean;
+                const width=.019+.018*art.rand(),straw=art.rand()<.48;
+                const blade=tint(straw?[145,129,80]:[83,104,52],'grass',.72+art.rand()*.43);
+                const across=[-.76*Math.sin(dir)*width,0,.76*Math.cos(dir)*width];
+                const edge=(t,side)=>[x+dx*t*t+across[0]*side*(1-t),
+                    y+scale*(1.65*t-.93*t*t),z+dz*t*t+across[2]*side*(1-t)];
+                art.quad(edge(0,-1),edge(0,1),edge(.55,1),edge(.55,-1),blade);
+                art.triangle(edge(.55,-1),edge(.55,1),edge(1,0),blade);
+            }
+        }
+        tagGeo('spring2800',art.finish(),(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)),{noCollision:true});
+    }
 
     function buildLakeBuildings() {
         const parts=[];
@@ -322,18 +412,27 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
                 }
                 builder.stone(-1.46,ground(x-1.46,z+.48)-h+.28,.48,1.03,.57,.83,rock(.63),.21);
             }else{
-                for(let i=0;i<25;i++){
-                    const u=(builder.rand()-.5)*5,v=(builder.rand()-.5)*3;
-                    const r=.22+builder.rand()*.74;
-                    builder.stone(u,ground(x+u,z+v)-h+r*.11,v,r,r*.55,r*.72,rock(builder.rand()),builder.rand()*6.28);
+                // The field report describes clear water flowing from
+                // beneath a large rock; the previous random ring read as a
+                // pile of boulders and buried the shallow outlet.
+                builder.stone(-.35,.54,-.62,2.9,1.48,1.55,rock(.68),.31);
+                for(let i=0;i<26;i++){
+                    const side=i%2?-1:1;
+                    const u=side*(.76+builder.rand()*2.1),v=-1.03+builder.rand()*2.7;
+                    const r=.11+builder.rand()*.57;
+                    const y=Math.min(ground(x+u,z+v)-h,.12+Math.abs(u)*.12);
+                    builder.stone(u,y+r*.11,v,r,r*.55,r*.72,rock(builder.rand()),builder.rand()*6.28);
                 }
                 const basin=new src.SiteMeshBuilder({x,z,base:h});
-                for(let j=0;j<16;j++){
-                    const a=j/16*Math.PI*2,b=(j+1)/16*Math.PI*2;
-                    basin.triangle([0,.04,0],[Math.cos(a)*.58,.04,Math.sin(a)*.36],
-                        [Math.cos(b)*.58,.04,Math.sin(b)*.36],water);
+                const bank=(a)=>[Math.cos(a)*(.45+.06*Math.sin(a*3)),.04,
+                    .23+Math.sin(a)*(.77+.09*Math.cos(a*3))];
+                for(let j=0;j<24;j++){
+                    const a=j/24*Math.PI*2,b=(j+1)/24*Math.PI*2;
+                    basin.triangle([0,.04,.23],bank(a),bank(b),water);
                 }
-                tagGeo(id,basin.finish(),()=>water,{water:true});
+                const surface=basin.finish();
+                tagGeo(id,surface,()=>water,{water:true});
+                recordPool(id,surface);
             }
             tagGeo(id,builder.finish(),(g,i)=>Array.from(g.colors.slice(i*4,i*4+4)));
         }
@@ -358,5 +457,5 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
         for(let j=0;j<256;j++)collider.writeInt16LE(patch.heights[j],at+4+j*2);
     }
     console.log(`Landmark geometry: ${Object.keys(info).length} sites, ${chunks.length} batches, ${(data.length/1048576).toFixed(2)} MiB.`);
-    return {data,info,collider};
+    return {data,info,collider,pools};
 }

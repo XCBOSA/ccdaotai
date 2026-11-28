@@ -12,6 +12,12 @@ final class CCDAotaiAcceptance: XCTestCase {
     func testWaterAndMemorialViews() throws {
         try exerciseTrail(onlyVegetation:false,stations:["水窝子水源营地","2800水源","南天门季节水源","西塬季节水源","老边墓","大石河"])
     }
+    func test2800SpringPhotoView() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["2800水源"])
+    }
+    func testDashiheSourcePhotoView() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["大石河"])
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[

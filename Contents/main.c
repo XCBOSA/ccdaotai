@@ -288,7 +288,7 @@ static const ScenicApproach scenic_approaches[]={
     {"sanguandian",-19.46f,-5.22f,0.f,0.f,.62f},
     {"eryehai",-33.46f,36.51f,-12.75f,-40.76f,4.0f},
     {"shuiwozi-spring",2.07f,3.54f,.02f,-.01f,.35f},
-    {"spring2800",2.05f,3.36f,0.f,-.19f,.12f},
+    {"spring2800",1.30f,-2.65f,0.f,-.12f,.22f},
     {"nantian-spring",2.07f,3.54f,.02f,-.01f,.26f},
     {"xiyuan-spring",2.92f,2.89f,.02f,-.01f,.37f},
     {"laobian",2.90f,5.02f,0.f,0.f,1.25f},

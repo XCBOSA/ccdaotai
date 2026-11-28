@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { bakeLandmarks } from './bake-aotai-landmarks.mjs';
+import { bakeLandmarks, poolCut, cutTerrain } from './bake-aotai-landmarks.mjs';
 
 const root=process.argv[2]&&nodePath.resolve(process.argv[2]);
 if(!root)throw Error('Provide the original Aotai web project root');
@@ -168,28 +168,11 @@ try {
     const built=[...chosen.values()].sort((a,b)=>a.z-b.z||a.x-b.x);
     if(!built.length||built.length>16000)throw Error('Unsupported terrain tile count');
     const art=bakeLandmarks(src,world,origin,sites,structureGround);
-    // The web game's small sources have bespoke shallow cuts. The triangle
-    // between two 2 m samples can bridge those cuts and cover the water.
-    // Carve only under those local surfaces, using their archived geometry.
-    const springIds=new Set(['shuiwozi-spring','xiyuan-spring','dashihe']);
-    const springCuts=sites.filter(s=>springIds.has(s.id)).map(s=>{
-        const b=art.data;
-        let x=0,z=0,level=Infinity,n=0;
-        for(let i=0;i<b.readUInt32LE(4);i++){
-            const p=16+i*32;
-            if(b.readUInt32LE(p+12)!==1||Math.hypot(b.readFloatLE(p+16)-s.x,b.readFloatLE(p+24)-s.z)>2)continue;
-            const first=b.readUInt32LE(p+8),count=b.readUInt32LE(p),bx=b.readFloatLE(p+16),by=b.readFloatLE(p+20),bz=b.readFloatLE(p+24);
-            let y=0;
-            for(let j=0;j<count;j++){
-                const item=first+j*12;
-                x+=bx+b.readInt16LE(item)/32;z+=bz+b.readInt16LE(item+4)/32;
-                y+=by+b.readInt16LE(item+2)/32;
-            }
-            n+=count;level=Math.min(level,y/count);
-        }
-        if(!n||!Number.isFinite(level))throw Error('Missing spring surface '+s.id);
-        return {x:x/n,z:z/n,bed:level-.19};
-    });
+    // Every corner of a 2 m cell touching a catchment must sit below its
+    // rim. Lowering only the centre still lets triangles cut through the
+    // pond at its edges. Blend the last few samples into the natural bank.
+    if(art.pools.length!==5)throw Error('Unexpected catchment count');
+    const springCuts=art.pools.map(poolCut);
     function upperHeight(x,z) {
         const tx=Math.floor(x/32),tz=Math.floor(z/32);
         const around=[];
@@ -206,9 +189,8 @@ try {
         const tread=1-smooth(1.25,11.5,p.d);
         let h=p.d>=15?original:mix(original,p.y,tread*joinBlend);
         for(const spring of springCuts){
-            if(Math.abs(x-spring.x)>4.2||Math.abs(z-spring.z)>4.2)continue;
-            const k=1-smooth(1.85,4.2,Math.hypot(x-spring.x,z-spring.z));
-            h=Math.min(h,mix(h,spring.bed,k));
+            if(x<spring.minX-3.6||x>spring.maxX+3.6||z<spring.minZ-3.6||z>spring.maxZ+3.6)continue;
+            h=cutTerrain(spring,x,z,h);
         }
         return h;
     }
@@ -248,7 +230,7 @@ try {
     fs.writeFileSync(new URL('../Contents/aotai-route-data.h',import.meta.url),landmarks);
     fs.writeFileSync(new URL('aotai-provenance.json',assets),JSON.stringify({
         source:sourceRoute.source,topology:sections.map(p=>p.id),seamMetres:join.d,
-        crop:far,origin,courseMetres:end.s,sites,modeledSites:art.info,
+        crop:far,origin,courseMetres:end.s,sites,modeledSites:art.info,catchments:art.pools,
         sourceSha256:{
             osm:sha(fs.readFileSync(nodePath.join(sourceDir,'routeData.json'))),
             dem:manifest.source.sha256,tangkou:lower.sourceSha256,

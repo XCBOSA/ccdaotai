@@ -15,6 +15,23 @@ static void check_batch(const Mesh *mesh, Span span) {
     assert((size_t)(hi-lo+1)*sizeof(Vertex)+(size_t)span.count*4+32<8u*1024u*1024u);
 }
 
+static unsigned check_catchment(const Mesh *mesh,const Valley *v) {
+    unsigned visible_faces=0;
+    for(unsigned i=0;i<mesh->index_count;i+=3) {
+        const Vec a=mesh->vertices[mesh->indices[i]].pos;
+        const Vec b=mesh->vertices[mesh->indices[i+1]].pos;
+        const Vec c=mesh->vertices[mesh->indices[i+2]].pos;
+        const float area=fabsf((b.x-a.x)*(c.z-a.z)-(c.x-a.x)*(b.z-a.z));
+        if(a.y!=b.y||a.y!=c.y||area<.0003f)continue;
+        // Ignore incidental tube caps. The true basin surface has whole
+        // horizontal faces of nontrivial area, all above the terrain.
+        const float x=(a.x+b.x+c.x)/3.f,z=(a.z+b.z+c.z)/3.f;
+        if(a.y-valley_height(v,x,z)>=.065f)visible_faces++;
+        else assert(!"A flat spring face intersects the ground");
+    }
+    return visible_faces;
+}
+
 int main(void) {
     Valley valley={0};Walker person;
     assert(valley_load(&valley));
@@ -75,11 +92,6 @@ int main(void) {
     assert(!walker_teleport(&person,&valley,0,NAN));
     assert(!walker_teleport(&person,&valley,34646.013f,-6451.348f));
     assert(!walker_teleport(&person,&valley,34765.8f,-6962.f));
-    // Ground samples under the archived shallow spring surfaces must not
-    // bridge over the fine channels and hide them in the SDL frame.
-    assert(valley_height(&valley,10444.19f,-7337.74f)<1469.44f);
-    assert(valley_height(&valley,25202.85f,-10942.85f)<1267.75f);
-    assert(valley_height(&valley,28374.99f,-9381.49f)<1325.63f);
     assert(walker_teleport(&person,&valley,34579.f,-6529.f));
     walker_reset(&person,&valley);
     walker_step(&person,&valley,1,0,1.f/60.f);
@@ -120,15 +132,21 @@ int main(void) {
     assert(mesh_region(&ridge,&valley,rx,rz,1)&&ridge.used>coarse);
     for(unsigned i=0;i<ridge.far_count;i++)check_batch(&ridge,ridge.far_tiles[i]);
     mesh_free(&ridge);
-    Mesh site={0};unsigned water_parts=0,total_faces=0;
+    Mesh site={0};unsigned water_parts=0,total_faces=0,catchments=0;
     assert(valley.site_count>100 && valley_landmark_count>=40);
     for(unsigned i=0;i<valley.site_count;i++){
         assert(mesh_site(&site,&valley,i));
         check_batch(&site,site.props);
         water_parts+=valley.site_parts[i].water;
+        // Large alpine lake surfaces meet the bank by design; all five small
+        // spring patches should be fully open rather than shredded by it.
+        if(valley.site_parts[i].water && valley.site_parts[i].origin.x<30000.f) {
+            assert(check_catchment(&site,&valley)>10);
+            catchments++;
+        }
         total_faces+=site.index_count/3;
     }
-    assert(water_parts>=6&&total_faces>700000);
+    assert(water_parts>=6&&catchments==5&&total_faces>700000);
     mesh_free(&site);
     unsigned last=UINT32_MAX;
     for(int lod=0;lod<4;lod++){

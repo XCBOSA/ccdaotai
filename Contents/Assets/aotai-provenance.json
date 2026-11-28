@@ -462,6 +462,10 @@
       "batches": 4,
       "triangles": 19562
     },
+    "spring2800": {
+      "batches": 1,
+      "triangles": 2160
+    },
     "nantian-spring": {
       "batches": 3,
       "triangles": 13354
@@ -492,7 +496,7 @@
     },
     "dashihe": {
       "batches": 2,
-      "triangles": 1544
+      "triangles": 1092
     },
     "laobian": {
       "batches": 1,
@@ -503,6 +507,48 @@
       "triangles": 2304
     }
   },
+  "catchments": [
+    {
+      "id": "shuiwozi-spring",
+      "minX": 10443.658203125,
+      "minZ": -7338.600006103516,
+      "maxX": 10444.681640625,
+      "maxZ": -7336.860000610352,
+      "level": 1469.449951171875
+    },
+    {
+      "id": "spring2800",
+      "minX": 17096.98486328125,
+      "minZ": -9943.070068359375,
+      "maxX": 17098.51513671875,
+      "maxZ": -9940.8701171875,
+      "level": 1065.759521484375
+    },
+    {
+      "id": "nantian-spring",
+      "minX": 19029.193725585938,
+      "minZ": -10386.85009765625,
+      "maxX": 19030.12628173828,
+      "maxZ": -10385.469970703125,
+      "level": 1392.77099609375
+    },
+    {
+      "id": "xiyuan-spring",
+      "minX": 25202.46875,
+      "minZ": -10943.39990234375,
+      "maxX": 25203.19091796875,
+      "maxZ": -10942.280029296875,
+      "level": 1267.759033203125
+    },
+    {
+      "id": "dashihe",
+      "minX": 28374.5146484375,
+      "minZ": -9382.065185546875,
+      "maxX": 28375.4658203125,
+      "maxZ": -9380.454711914062,
+      "level": 1325.629638671875
+    }
+  ],
   "sourceSha256": {
     "osm": "94fba290166da957a10468dceace1609ce2ceea1e646a8cfe21a4bbf099d9ce0",
     "dem": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
@@ -510,8 +556,8 @@
   },
   "runtime": {
     "aotai-wide.lwg": "2ceed5781e43f49abc0a7b83a8cdb51a160d3d8a4b8a5e082fba62fcd65ba773",
-    "aotai-upper.lwa": "b3f6c9555688fb6f6f1b85b4fa25c1d1926dfee6f43431da64418e6133c9d36b",
-    "aotai-landmarks.lsm": "934f97e9e286a1446687041c889e052360ce3b78d03c12fa1c65655f384af4d8",
-    "aotai-collision.lwc": "9e906abf40c66036b39f078f5cff219b1fde88ebfdbc31e2a29d67c3abfb972c"
+    "aotai-upper.lwa": "6a155ce07f9203451a604afd5371031d12da7aa552c03faeb115fb2ffdbeb7bd",
+    "aotai-landmarks.lsm": "607a918af507d21aad1321756a80d2b4c1cf8807ac07ba63bdb336db5e78665f",
+    "aotai-collision.lwc": "c06dc676581b5dbe7aadad2b58ba9234358a41462f1d41abb6ab4fc5f9d405c8"
   }
 }
