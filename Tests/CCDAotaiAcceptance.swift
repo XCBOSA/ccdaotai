@@ -8,7 +8,7 @@ final class CCDAotaiAcceptance: XCTestCase {
         let fm = FileManager.default
         let root = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LongwangQA-" + UUID().uuidString, isDirectory: true)
-        let project = root.appendingPathComponent("龙王河谷.ccdproj", isDirectory: true)
+        let project = root.appendingPathComponent("鳌太线.ccdproj", isDirectory: true)
         let fixture = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "LongwangCCDQA", withExtension: "json"))
         let files = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: fixture))
         for (path, content) in files {
@@ -33,6 +33,7 @@ final class CCDAotaiAcceptance: XCTestCase {
         func containing(_ title: String) -> XCUIElement {
             app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         }
+        func debug(_ label:String) {tap(app.buttons[label].firstMatch)}
         func terminal() -> String {
             let tab = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Pid:")).firstMatch
             if tab.exists && tab.isHittable { tab.tap() }
@@ -56,11 +57,35 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         let sidebar=app.buttons["隐藏边栏"].firstMatch
         if sidebar.exists && sidebar.isHittable { sidebar.tap() }
-        if !containing("FPS").waitForExistence(timeout: 8) {
-            shot("00-missing-hud");XCTFail("No trail HUD: " + terminal());return
+        let drawableReady = XCTNSPredicateExpectation(predicate: NSPredicate { _,_ in
+            let status = containing("提交")
+            guard status.exists else { return false }
+            return status.label.range(of: "[0-9]+ FPS",options:.regularExpression) != nil
+        }, object:nil)
+        guard XCTWaiter.wait(for:[drawableReady],timeout:110) == .completed else {
+            shot("00-missing-first-drawable");XCTFail("No drawable submitted: " + terminal());return
         }
-        Thread.sleep(forTimeInterval: 4)
         shot("01-trailhead")
+        debug("Debug")
+        guard containing("行走速度 · 1×").waitForExistence(timeout: 5) else {
+            shot("02-debug-not-reachable");XCTFail("Debug did not open on a running drawable: " + terminal());return
+        }
+        shot("02-debug-normal")
+        let speedSlider=app.sliders.firstMatch
+        if speedSlider.exists {
+            speedSlider.adjust(toNormalizedSliderPosition:0.52)
+            let adjusted=try XCTUnwrap(containing("行走速度 ·").label.split(separator:" ").last)
+            let speed=try XCTUnwrap(Int(adjusted.dropLast()))
+            XCTAssertTrue((2...19).contains(speed))
+            debug("1×")
+        }
+        debug("第三人称")
+        debug("返回游戏")
+        Thread.sleep(forTimeInterval: 1)
+        shot("03-first-person")
+        debug("Debug")
+        debug("第一人称")
+        debug("返回游戏")
         guard surface.waitForExistence(timeout:8) else {
             XCTFail("Embedded SDL output disappeared after loading: " + terminal());return
         }
@@ -72,48 +97,55 @@ final class CCDAotaiAcceptance: XCTestCase {
         let view=surface.coordinate(withNormalizedOffset: CGVector(dx:0.69,dy:0.53))
         view.press(forDuration:0.06,thenDragTo:view.withOffset(CGVector(dx:28,dy:13)),
                     withVelocity:.fast,thenHoldForDuration:0.1)
-        shot("02-after-manual-touch")
+        shot("04-after-manual-touch")
         tap(app.buttons["沿路前行"].firstMatch)
         let ford = containing("浅溪渡口")
         XCTAssertTrue(ford.waitForExistence(timeout: 24),"Walking through real creek tile")
         Thread.sleep(forTimeInterval: 3.0)
-        shot("03-ford")
+        shot("05-ford")
         if app.buttons["暂停前行"].exists {
             tap(app.buttons["暂停前行"].firstMatch)
-            let canopy=surface.coordinate(withNormalizedOffset: CGVector(dx:0.74,dy:0.56))
-            let lifted=canopy.withOffset(CGVector(dx:-52,dy:-79))
-            canopy.press(forDuration:0.06,thenDragTo:lifted,withVelocity:.fast,thenHoldForDuration:0.1)
-            Thread.sleep(forTimeInterval:4)
-            shot("03b-ford-canopy")
-            lifted.press(forDuration:0.06,thenDragTo:canopy,withVelocity:.fast,thenHoldForDuration:0.1)
-            let lookDown=surface.coordinate(withNormalizedOffset: CGVector(dx:0.71,dy:0.40))
-            lookDown.press(forDuration:0.06,thenDragTo:lookDown.withOffset(CGVector(dx:-21,dy:38)),
-                        withVelocity:.fast,thenHoldForDuration:0.1)
-            shot("04-creek-surface")
-            lookDown.withOffset(CGVector(dx:-21,dy:38)).press(forDuration:0.06,thenDragTo:lookDown,
-                        withVelocity:.fast,thenHoldForDuration:0.1)
-            tap(app.buttons["沿路前行"].firstMatch)
         }
-        Thread.sleep(forTimeInterval: 26)
-        shot("05-wooded-ascent")
-        Thread.sleep(forTimeInterval: 23)
-        shot("05b-forest-interior")
-        // Let most of the remaining stretch run without XCUI snapshot polling;
-        // accessibility queries can interrupt the main run loop in Simulator.
-        Thread.sleep(forTimeInterval: 29)
-        let arrived=containing("已到达 · 林下步道 · 370 / 370 m")
-        if !arrived.waitForExistence(timeout: 56) {
-            shot("06-did-not-arrive")
+
+        debug("Debug")
+        debug("20×")
+        XCTAssertTrue(containing("行走速度 · 20×").waitForExistence(timeout: 5))
+        shot("06-debug-20x")
+        debug("返回游戏")
+        tap(app.buttons["沿路前行"].firstMatch)
+        Thread.sleep(forTimeInterval: 14)
+        XCTAssertTrue(containing("湿石林径").waitForExistence(timeout: 12))
+        shot("07-extended-forest")
+        debug("Debug")
+        debug("1×")
+        XCTAssertTrue(containing("行走速度 · 1×").waitForExistence(timeout: 5))
+        shot("08-restored-normal")
+        debug("20×")
+        debug("返回游戏")
+        let arrived=containing("已到达 · 药棚营地")
+        // Minimize accessibility snapshots while the renderer is actively walking.
+        Thread.sleep(forTimeInterval: 17)
+        if containing("火烧坡 ·").waitForExistence(timeout: 65) {
+            shot("09-huoshaopo")
+        }
+        if !arrived.waitForExistence(timeout: 45) {
+            shot("10-did-not-arrive")
             XCTFail("Did not reach finish: " + terminal());return
         }
-        shot("06-finish")
+        Thread.sleep(forTimeInterval: 3)
+        shot("10-yaopeng-camp")
         let log=terminal()
         XCTAssertTrue(log.contains("input touch-move"))
         XCTAssertTrue(log.contains("input touch-look"))
         XCTAssertTrue(log.contains("complete progress="))
+        XCTAssertTrue(log.contains("reached fire"))
+        XCTAssertTrue(log.contains("debug multiplier=20"))
+        XCTAssertTrue(log.contains("debug multiplier=1"))
+        XCTAssertTrue(log.contains("camera mode=0"))
         let frameLog=try XCTUnwrap(log.components(separatedBy:"route-pacing fps=").last)
         let fps=try XCTUnwrap(Double(frameLog.prefix(while: { $0.isNumber || $0=="." })))
         XCTAssertGreaterThan(fps,24,"Whole trail average successful frame submissions per second")
         XCTAssertFalse(log.contains("LONGWANG runtime:"))
+        XCTAssertFalse(log.contains("vegetation tile unavailable"))
     }
 }

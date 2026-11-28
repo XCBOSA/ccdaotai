@@ -1,21 +1,21 @@
-# 龙王河谷 · Longwang Valley
+# 鳌太线 · Aotai Trail
 
-龙王河谷的一段第一人称徒步短篇。旧入口出发，过浅溪，到林下上坡的路标为止，约 **370 米**。这是 CCD 原生 SDL3 / Metal + CCDUI 项目，不是网页容器；运行无需联网。暂不包含鳌太全线。
+从龙王河谷旧入口出发，过浅溪、沿湿石林径上山、经过火烧坡，走到药棚营地。可玩路线约 **4.087 公里**，不包含鳌太全线。使用 CCD 原生 SDL3 / Metal + CCDUI，运行无需联网。
 
-A first-person hiking vignette for C Code Develop: start at the old trailhead, cross the creek and follow the wooded ascent to the end marker. The playable section is about **370 metres**.
+A hiking game for C Code Develop. Walk about **4.087 km** from the old Longwang Valley trailhead, crossing the creek and Huoshaopo on the way to Yaopeng Camp. It is not the full Aotai route.
 
 ## 运行 / Play
 
 1. 在支持 SDL3 自定义 Metal 着色器的新版 C Code Develop 中，从项目外页导入 Git：`https://github.com/XCBOSA/ccdaotai.git`。
 2. 打开项目，点运行。左下摇杆走动，屏幕右侧拖动改变视角；右下「沿路前行」切换辅助步行，碰摇杆随时接管。横屏更容易看清河谷。
-3. 上方显示路段、路线进度和近几秒的提交帧率。到终点后可返回起点。
+3. 右上角小地图显示附近步道、当前朝向和接近的地标。Debug 面板可切换第一／第三人称、在 **1×–20×** 之间调节行走速度；默认第三人称和 1×。到药棚营地后可返回起点。
 
-Import the Git URL into a version of C Code Develop that supports custom SDL3 Metal shaders, open the project and press Run. The left stick moves, dragging on the right looks around, and the lower-right button toggles assisted walking without teleporting. Landscape is recommended.
+Import the Git URL into a version of C Code Develop that supports custom SDL3 Metal shaders, open the project and press Run. The left stick moves, dragging on the right looks around, and the lower-right button toggles assisted walking without teleporting. The minimap follows your position. The Debug panel switches perspective and adjusts walking speed from 1× to 20×. Landscape is recommended.
 
 ## Data and architecture
 
 - `Contents/` is the complete runtime package. No code generator or dependency download runs in CCD.
-- The game uses a bounded route corridor, a 1-m reconstructed local mesh and a 32-m distant terrain mesh. They share an edge. The terrain and vegetation are generated at startup and then kept in immutable indexed buffers, with 32-m tile bounds used to cull unseen draws. Walking does not regenerate geometry.
+- The game uses a bounded route corridor and a 32-m distant terrain mesh. The original woods keep their 1-m ground mesh and baked shade; the extension uses the same height data for collisions and a stitched 2-m render mesh. Vegetation is loaded in 32-m tiles near the hiker.
 - Past the ford, the woods narrow around a rocky dirt tread, with multi-stem shrubs, exposed roots, bent trunks, overhanging branches and distinct two-sided leaves. Dappled sunlight comes from a static light-depth atlas baked from that same geometry. No extra forest render pass is needed during play.
 - Terrain and path are derived from the original hiking web game; the creek width, vegetation, and local terrain details are artistic reconstruction. This game is not a navigation aid.
 - Data attribution, source resolution, and license terms are in [Contents/Assets/CREDITS.md](Contents/Assets/CREDITS.md). The OSM-derived path is distributed separately from the game code.
@@ -28,7 +28,7 @@ clang -std=c11 -O2 -Wall -Wextra -Wpedantic \
 (cd Contents && /tmp/ccdaotai-terrain-smoke)
 ```
 
-`tools/bake-valley.mjs` optionally regenerates the runtime data from the original web project. `Tests/CCDAotaiAcceptance.swift` and `tools/make-test-fixture.mjs` enable real touch/launch regression in the CCD host. The game's timing log reports successful SDL drawable submissions (not physical panel refreshes).
+`tools/bake-valley.mjs` and `tools/bake-extension.mjs` optionally regenerate the runtime data from the original web project. `Tests/CCDAotaiAcceptance.swift` and `tools/make-test-fixture.mjs` enable real touch/launch regression in the CCD host. The game's timing log reports successful SDL drawable submissions (not physical panel refreshes).
 
 After changing terrain, plant placement, or sun direction, regenerate the sun atlas:
 
@@ -43,8 +43,17 @@ Geometry uploads can still be chunked. Meshes drawn only in an occasional shadow
 pass may be evicted between those passes; baking the fixed sunlight avoids
 re-uploading off-screen forest tiles while walking.
 
+精选预览由 CCD 的精选媒体库托管，不是项目运行依赖。
+
 ## 试玩验收 / Playthrough
 
-在 iPad Pro 13-inch (M5) 模拟器里的 CCD 6.0.0 中，实际操作摇杆和视角、过溪并沿路完成试玩。手动控制后使用了沿路前行辅助，实际移动 **368.5 m**，跨过 **14 次** 32 m 地块边界；HUD 到达 **370 / 370 m**。1814 × 1147 的 Metal drawable 上，101.31 秒内成功提交 4,799 帧，平均 **47.36 FPS**；帧间隔 P50 / P95 / P99 为 **19 / 24 / 68 ms**，本次游戏首帧约 **21.0 秒**。这是一次模拟器测量，包含长帧，不代表实机表现。
+在 iPad Pro 13-inch (M5) 模拟器的 CCD 里实际操作摇杆和视角，切换第一／第三人称，
+过浅溪，再用 20× 模式经过火烧坡到药棚营地。累计跨过 163 次地块边界，界面显示
+`4087 / 4087 m`。在 1814 × 1147 的 Metal drawable 上，133.44 秒内提交 3810 帧，
+平均 28.55 FPS，帧间隔 P50／P95／P99 为 20／120／261 ms。首帧约 14.36 秒；
+20× 触发新区块时仍有短时波动。这不是设备屏幕的实测刷新率。
 
-精选素材来自这次运行的原始屏幕截图，位于 `Showcase/`，以像素相同的无损 WebP 通过 Git LFS 分发，不裁切、不缩放，不是项目运行依赖。
+The real CCD simulator playthrough includes touch movement and camera controls,
+perspective switching, and full route completion in debug fast-walk mode. Average
+drawable submission rate was 28.55 FPS; the accelerated forest can still hitch
+as new tiles load. Simulator only, not a physical device benchmark.

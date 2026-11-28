@@ -7,6 +7,8 @@ struct CameraData {
     float4 rightScale;
     float4 upScale;
     float4 forwardDir;
+    float4 actor;
+    float4 pose;
 };
 struct ShadowData {
     float4x4 matrix;
@@ -78,6 +80,26 @@ vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(
         o.world=c.forwardDir.xyz+c.rightScale.xyz*v.at.x*c.rightScale.w
             +c.upScale.xyz*v.at.y*c.upScale.w;
     } else {
+        if(role==9.0) {
+            float3 local=v.at;
+            float side=local.x>=0.0?1.0:-1.0;
+            float phase=sin(c.pose.z)*c.pose.w*side;
+            float legWeight=1.0-smoothstep(0.74,0.96,local.y);
+            float armWeight=smoothstep(0.19,0.29,abs(local.x))*smoothstep(0.73,0.94,local.y);
+            float spin=phase*(legWeight-0.63*armWeight);
+            float hinge=mix(0.89,1.40,armWeight);
+            float sy=sin(spin);
+            float cy=cos(spin);
+            float2 limb=float2(local.y-hinge,local.z);
+            local.y=hinge+limb.x*cy-limb.y*sy;
+            local.z=limb.x*sy+limb.y*cy;
+            float2 normal=o.normal.yz;
+            o.normal.yz=float2(normal.x*cy-normal.y*sy,normal.x*sy+normal.y*cy);
+            float co=c.pose.x;
+            float si=c.pose.y;
+            o.world=c.actor.xyz+float3(local.x*co-local.z*si,local.y,local.x*si+local.z*co);
+            o.normal=float3(o.normal.x*co-o.normal.z*si,o.normal.y,o.normal.x*si+o.normal.z*co);
+        }
         if(role>3.5 && role<4.5) {
             float a=v.at.x*2.6+v.at.z*1.14+c.eyeTime.w*2.9;
             float b=v.at.z*3.7-v.at.x*0.8+c.eyeTime.w*1.9;
@@ -128,6 +150,9 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
             float3 realGround=mix(under,mix(tread,litter,0.20),max(trail,slope*0.7));
             color=mix(color,realGround,1.0-smoothstep(33.0,112.0,dist));
             ambient*=mix(1.03,0.86,woods);
+            if(abs(o.color.g-0.48235)<0.01) {
+                ambient*=mix(1.0,0.67+0.36*smoothstep(0.3,0.73,hills(p*0.37)),woods);
+            }
         }
     } else if(role<1.5) {
         float2 stoneUV=o.world.xy*2.4;
@@ -180,6 +205,8 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         nl=abs(dot(n,sun))*0.51;
     } else if(role<7.5) {
         color*=0.73+0.42*noise2(float2(p.x*35.0+p.y*43.0,o.world.y*1.9));
+    } else if(role>8.5) {
+        ambient=0.62+0.25*max(n.y,0.0);
     } else {
         ambient=0.98;
     }

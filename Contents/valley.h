@@ -10,14 +10,20 @@ typedef struct {
     int32_t x,z;
     unsigned w,h;
     float step,base;
-    int16_t *samples;
+    int32_t *samples;
 } Height;
-enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=320 };
+enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=2400, CREEK_LIMIT=320, EXTENSION_TILE_LIMIT=900 };
 enum { SUN_MAP_W=1024, SUN_MAP_H=2048 };
+#define TRAIL_FIRE_METRE 3694.86f
+#define TRAIL_CAMP_METRE 4086.84f
+typedef struct { int x,z; float mark; int32_t heights[33*33]; } TrailTile;
+typedef struct { float x,z,dx,dz,inverse_length_squared; } TrailSegment;
 typedef struct {
     Height near,far;
-    Waypoint route[WAYPOINT_LIMIT],creek[WAYPOINT_LIMIT];
-    unsigned route_count,creek_count;
+    Waypoint route[WAYPOINT_LIMIT],creek[CREEK_LIMIT];
+    TrailSegment segments[WAYPOINT_LIMIT-1];
+    TrailTile *extension;
+    unsigned route_count,intro_count,creek_count,extension_count;
 } Valley;
 typedef struct {
     Vec pos;
@@ -39,8 +45,8 @@ typedef struct {
 } Mesh;
 typedef struct {
     Vec foot;
-    float yaw,pitch,mark,progress,walked,pace,step_phase;
-    unsigned tile_transitions,visit_count;
+    float yaw,pitch,mark,progress,walked,pace,step_phase,heading;
+    unsigned tile_transitions,visit_count,speed,third_person;
     int tile_x,tile_z,finished,assisted;
 } Walker;
 
@@ -53,13 +59,19 @@ float dot(Vec a,Vec b);
 int valley_load(Valley *world);
 void valley_free(Valley *world);
 float valley_height(const Valley *world,float x,float z);
+const TrailTile *valley_tile(const Valley *world,int x,int z);
+int valley_walkable(const Valley *world,float x,float z);
 void valley_sun_map(const Valley *world,float matrix[16]);
 Waypoint valley_project(const Valley *world,float x,float z,float *distance);
+Waypoint valley_project_near(const Valley *world,float x,float z,float mark,float range,float *distance);
 Waypoint valley_at(const Valley *world,float metre);
 int mesh_build(Mesh *mesh,const Valley *world);
+int mesh_extension_ground(Mesh *mesh,const Valley *world);
+int mesh_extension_plants(Mesh *mesh,const Valley *world,const TrailTile *tile);
 void mesh_free(Mesh *m);
 void walker_reset(Walker *w,const Valley *world);
 void walker_step(Walker *w,const Valley *world,float forward,float strafe,float dt);
+void walker_tick(Walker *w,const Valley *world,float forward,float strafe);
 
 // Draw returns 1 for a submitted drawable, 0 if the host is not presenting,
 // and -1 on GPU failure. Submission is not a display-refresh measurement.

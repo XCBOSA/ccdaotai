@@ -17,11 +17,23 @@ organizations providing Copernicus data are not responsible for this game's terr
 ## Trail
 
 © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
-The OSM-derived local route in `valley-path.txt` is available under the
+The OSM-derived route points in `valley-path.txt` and `route-extension.lwx`
+are available under the
 [Open Data Commons Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/).
-The database includes a photo-inspired, in-game creek (not an OpenStreetMap river survey).
-The assets include the route database itself in plain text; the original project's exported
-centreline fingerprint is preserved in the provenance record.
+The files also carry derived elevation and a photo-inspired in-game creek
+(not an OpenStreetMap river survey); elevation attribution is above.
+The first 370 metres are stored as plain text. The extension stores five
+little-endian float32 values per point: local x, z, elevation, trail width and
+distance in metres. Read the point count at byte 4 and the points from byte 16.
+The original track fingerprint is in `valley-provenance.json`. The extension
+uses original web route chainages 3955.92–8042.76 m; Huoshaopo is at 7650.78 m
+on that route. `tools/bake-extension.mjs` verifies the upstream fingerprint
+and source elevation tile checksums before resampling.
+
+| Runtime data | SHA-256 |
+| --- | --- |
+| `route-extension.lwx` | `cd303c5f59d8185588601ae65533d961b09a1b83559f44f77bd8b834eaa28c09` |
+| `route-ridges.lwg` | `2c3a33965433f165c3f3c80034a9410517bda8f5e81cff262c3115e8ea208ec4` |
 
 ## Art
 
@@ -34,3 +46,17 @@ The woods atlas uses CC0 materials already shipped by the original web project:
 
 The four diffuse textures are resampled and packed by `tools/bake-woods-materials.mjs`.
 The user's woodland reference photo is not bundled or used as a game texture.
+
+### Hiker
+
+`hiker.lwh` is a reduced and reposed version of the original Aotai web game's
+`hiker-preview.glb` (SHA-256 `b93a1d506f5e9e7029ec074d95c0ddb26dbd0f518dc6ae1c6969d633c0897709`).
+`tools/bake-hiker.py` decimates the posed geometry and transfers diffuse colors
+to its vertices. The pack is original to the Aotai web project. Walking motion in
+CCD is procedural; the source character's idle pose includes retargeted CC0 motion.
+
+- Mesh, rig, eyes, hair and skin: [MakeHuman Community](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html), CC0.
+- Hooded top: [Elvaerwyn](https://static.makehumancommunity.org/assets/assetpacks/shirts02.html), CC BY.
+- Trousers and boots: [Mindfront trousers](https://static.makehumancommunity.org/assets/assetpacks/pants02.html) and [Mindfront boots](https://static.makehumancommunity.org/assets/assetpacks/shoes03.html), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Fabric maps: [Rico Cilliers / colormass, Bi Stretch](https://polyhaven.com/a/bi_stretch), CC0.
+- Idle pose source: [Quaternius' Universal Animation Library](https://quaternius.itch.io/universal-animation-library), CC0.

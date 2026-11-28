@@ -7,9 +7,13 @@ int main(void) {
     Valley valley={0};Walker person;
     assert(valley_load(&valley));
     assert(valley.near.w==129 && valley.near.h==417);
+    int high=0;
+    for(unsigned i=0;i<valley.far.w*valley.far.h;i++)
+        if(valley.far.samples[i]>high)high=valley.far.samples[i];
+    assert(high/32.f>1030.f);
     assert(valley_at(&valley,370).metre==370);
     float sun[16];valley_sun_map(&valley,sun);
-    for(unsigned i=0;i<valley.route_count;i++) {
+    for(unsigned i=0;i<valley.intro_count;i++) {
         const Waypoint p=valley.route[i];
         for(unsigned axis=0;axis<3;axis++) {
             const float value=sun[axis]*p.x+sun[axis+4]*p.y+sun[axis+8]*p.z+sun[axis+12];
@@ -46,8 +50,28 @@ int main(void) {
     walker_step(&person,&valley,1,0,1.f/60.f);
     assert(person.walked>.02f);
     person.assisted=1;
-    for(int i=0;i<10000 && !person.finished;i++)walker_step(&person,&valley,0,0,1.f/60.f);
-    assert(person.finished && person.walked>352 && person.tile_transitions>=10);
+    float previous=0;
+    for(int i=0;i<65000 && !person.finished;i++) {
+        walker_step(&person,&valley,0,0,1.f/60.f);
+        assert(person.progress-previous<2.f);
+        previous=person.progress;
+    }
+    if(!person.finished)fprintf(stderr,"Stopped at %.3fm, mark %.3fm, height %.3f\n",person.progress,person.mark,person.foot.y);
+    assert(person.finished && person.walked>3850.f && person.tile_transitions>=112);
+    Walker quick,normal;
+    walker_reset(&normal,&valley);walker_reset(&quick,&valley);
+    assert(normal.speed==1 && normal.third_person);
+    normal.assisted=quick.assisted=1;
+    quick.speed=30; // The game still caps invalid input to twenty fixed steps.
+    for(unsigned i=0;i<950;i++) {
+        walker_tick(&quick,&valley,0,0);
+        for(unsigned j=0;j<20;j++)walker_tick(&normal,&valley,0,0);
+        assert(quick.progress==normal.progress && quick.foot.x==normal.foot.x && quick.foot.y==normal.foot.y
+            && quick.foot.z==normal.foot.z && quick.tile_transitions==normal.tile_transitions);
+    }
+    Mesh extension={0};assert(mesh_extension_ground(&extension,&valley));
+    assert(extension.near_count>60 && extension.near_count<TILE_LIMIT && extension.props.count>0);
+    mesh_free(&extension);
     valley_free(&valley);
     return 0;
 }

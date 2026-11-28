@@ -7,7 +7,7 @@
 #include <string.h>
 #include "valley.h"
 
-enum { INITIAL_W=780, INITIAL_H=462,HIST=301 };
+enum { INITIAL_W=780, INITIAL_H=462,HIST=301,MAP_SIZE=116 };
 typedef void (*ActionFn)(AutoTree,AutoTree);
 typedef struct {
     unsigned frames,skipped,attempts,gaps,cpu[HIST],gap[HIST];
@@ -18,11 +18,14 @@ static Walker walker;
 static Meter window_meter,trail_meter;
 static int width=INITIAL_W,height=INITIAL_H,seen_layout,state,look_active,fail_streak,final_report;
 static int configured_w,configured_h,reported_move,reported_look;
+static int debug_open,reported_fire,map_finished;
 static float forward,strafe,grab_yaw,grab_pitch,accumulator;
+static float map_x=INFINITY,map_z=INFINITY,map_yaw;
 static Uint64 opened_at,started_at,last_ns,opened_after,resize_at,hud_at;
 static int last_status=(-1);
 static float last_fps;
 static void tick(AutoTree root,AutoTree sender);
+static void refresh_minimap(AutoTree root);
 
 static AutoTree label(const char *id,const char *text,float size,const char *fg) {
     return @{type:"label",id:id,text:text,fontSize:size,color:fg};
@@ -52,7 +55,7 @@ static void adjust_thumb(AutoTree root,float x,float y) {
     AutoTree dot=ccd_ui_id(root,"aotai-thumb");dot.x=33+24*x;dot.y=33+24*y;
 }
 static void move(AutoTree root,AutoTree sender) {
-    if(state!=1)return;
+    if(state!=1 || debug_open || !opened_after || walker.finished)return;
     const double dx=(double)sender.dx,dy=(double)sender.dy;
     float x=0,y=0;
     if(!gesture_done(sender) && isfinite(dx) && isfinite(dy)) {
@@ -69,7 +72,7 @@ static void move(AutoTree root,AutoTree sender) {
 }
 static void look(AutoTree root,AutoTree sender) {
     (void)root;
-    if(state!=1 || gesture_done(sender)) {look_active=0;return;}
+    if(state!=1 || debug_open || !opened_after || gesture_done(sender)) {look_active=0;return;}
     const double dx=(double)sender.dx,dy=(double)sender.dy;
     if(!isfinite(dx) || !isfinite(dy))return;
     if(!look_active) {
@@ -83,10 +86,11 @@ static void look(AutoTree root,AutoTree sender) {
     }
 }
 static void toggle_walk(AutoTree root,AutoTree sender) {
-    (void)sender;if(state!=1)return;
+    (void)sender;if(state!=1 || debug_open || !opened_after)return;
     if(walker.finished) {
         walker_reset(&walker,&valley);
-        window_meter=(Meter){0};trail_meter=(Meter){0};final_report=0;last_status=-1;
+        window_meter=(Meter){0};trail_meter=(Meter){0};final_report=reported_fire=0;last_status=-1;
+        map_x=INFINITY;
     } else {
         walker.assisted=!walker.assisted;
         printf("LONGWANG walk assist=%d at %.1fm\n",walker.assisted,walker.mark);fflush(stdout);
@@ -110,6 +114,125 @@ static AutoTree walk_control(void) {
     tree_array_append(a,chip("aotai-autowalk-label","沿路前行",14,100,44,"#243A2C"));
     return @{type:"buttonArea",id:"aotai-autowalk",width:100,height:44,cornerRadius:9,sub:a,action:handler};
 }
+static AutoTree control(const char *id,const char *caption,int w,int h,const char *color,ActionFn tap) {
+    AutoTree a=tree_newarr();tree_array_append(a,chip("",caption,13,w,h,color));
+    return @{type:"buttonArea",id:id,width:w,height:h,cornerRadius:9,sub:a,action:tap};
+}
+static void update_speed(AutoTree root,unsigned value) {
+    if(value<1||value>20||walker.speed==value)return;
+    walker.speed=value;
+    char title[40];snprintf(title,sizeof title,"行走速度 · %u×",value);
+    ccd_ui_id(root,"aotai-speed-value").text=title;
+    ccd_ui_id(root,"aotai-speed-slider").value=(int)value;
+    printf("LONGWANG debug multiplier=%u at %.1fm\n",value,walker.mark);fflush(stdout);
+}
+static void slide_speed(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(!debug_open)return;
+    const double value=(double)ccd_ui_id(root,"aotai-speed-slider").value;
+    if(isfinite(value)&&value>=1&&value<=20)update_speed(root,(unsigned)lround(value));
+}
+static void normal_speed(AutoTree root,AutoTree sender) {
+    (void)sender;if(debug_open)update_speed(root,1);
+}
+static void max_speed(AutoTree root,AutoTree sender) {
+    (void)sender;if(debug_open)update_speed(root,20);
+}
+static void camera_mode(AutoTree root,AutoTree sender) {
+    (void)root;(void)sender;
+    if(!debug_open)return;
+    walker.third_person=!walker.third_person;
+    ccd_ui_id(root,"aotai-camera").text=walker.third_person?"第三人称":"第一人称";
+    printf("LONGWANG camera mode=%u\n",walker.third_person);fflush(stdout);
+}
+static void toggle_debug(AutoTree root,AutoTree sender);
+static AutoTree debug_panel(void) {
+    const int w=width>=320?280:width-20;
+    char title[40];snprintf(title,sizeof title,"行走速度 · %u×",walker.speed);
+    AutoTree headings=tree_newarr(), rows=tree_newarr(), choices=tree_newarr(), views=tree_newarr(), tabs=tree_newarr();
+    tree_array_append(headings,label("aotai-debug-title","Debug · 徒步测试",16,"#F2F5E6"));
+    tree_array_append(headings,control("aotai-debug-close","返回游戏",78,34,"#30473B",&toggle_debug));
+    tree_array_append(rows,@{type:"hstack",spacing:16,sub:headings});
+    tree_array_append(rows,label("aotai-speed-value",title,14,"#F2F5E6"));
+    tree_array_append(rows,@{type:"slider",id:"aotai-speed-slider",accessibilityLabel:"行走速度",
+        minimum:1,maximum:20,step:1,value:(int)walker.speed,width:w-34,height:32,action:&slide_speed});
+    tree_array_append(choices,control("aotai-speed-normal","1×",49,33,"#30473B",&normal_speed));
+    tree_array_append(choices,control("aotai-speed-max","20×",55,33,"#3B624E",&max_speed));
+    const ActionFn change_camera=&camera_mode;
+    tree_array_append(views,chip("aotai-camera",walker.third_person?"第三人称":"第一人称",13,92,33,"#30473B"));
+    tree_array_append(choices,@{type:"buttonArea",id:"aotai-camera-toggle",width:92,height:33,
+        cornerRadius:9,sub:views,action:change_camera});
+    tree_array_append(rows,@{type:"hstack",spacing:5,sub:choices});
+    tree_array_append(tabs,@{type:"vstack",spacing:5,sub:rows});
+    return @{type:"zstack",width:w,height:148,cornerRadius:13,colorbg:"#152920",sub:tabs};
+}
+static void toggle_debug(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(state!=1||!opened_after)return;
+    debug_open=!debug_open;look_active=0;forward=strafe=accumulator=0;
+    adjust_thumb(root,0,0);
+    AutoTree overlay=ccd_ui_id(root,"aotai-debug-overlay"),items=tree_newarr();
+    if(debug_open) {
+        tree_array_append(items,@{type:"modifiedContent",id:"aotai-debug-scrim",width:width,
+            height:height,colorbg:"#000000",opacity:.50,sub:tree_newarr()});
+        tree_array_append(items,debug_panel());
+    }
+    overlay.sub=items;overlay.width=debug_open?width:0;overlay.height=debug_open?height:0;
+    printf("LONGWANG debug open=%d at %.1fm\n",debug_open,walker.mark);fflush(stdout);
+}
+static void add_line(AutoTree bits,float x,float y,float x2,float y2,const char *color,float size) {
+    tree_array_append(bits,@{type:"drawLine",x:x,y:y,x2:x2,y2:y2,stroke:color,lineWidth:size});
+}
+static AutoTree map_background(void) {
+    AutoTree bits=tree_newarr();
+    tree_array_append(bits,@{type:"drawRect",x:0,y:0,width:MAP_SIZE,height:MAP_SIZE,radius:9,
+        fill:"#21352E",stroke:"#8BA49D",lineWidth:1,opacity:.94});
+    for(int i=29;i<MAP_SIZE;i+=29) {
+        add_line(bits,i,8,i,MAP_SIZE-8,"#354E44",.8f);
+        add_line(bits,8,i,MAP_SIZE-8,i,"#354E44",.8f);
+    }
+    return bits;
+}
+static void refresh_minimap(AutoTree root) {
+    if(hypotf(walker.foot.x-map_x,walker.foot.z-map_z)<1.3f &&
+        fabsf(remainderf(walker.yaw-map_yaw,6.2831853f))<.12f && walker.finished==map_finished)return;
+    map_x=walker.foot.x;map_z=walker.foot.z;map_yaw=walker.yaw;map_finished=walker.finished;
+    AutoTree bits=tree_newarr(),pasts=tree_newarr(),future=tree_newarr();
+    int previous_style=-1;
+    const float mid=MAP_SIZE*.5f,scale=.62f,begin=fmaxf(0,walker.mark-54.f),end=fminf(TRAIL_CAMP_METRE,walker.mark+70.f);
+    Waypoint last=valley_at(&valley,begin);
+    float x=mid+(last.x-map_x)*scale,y=mid+(last.z-map_z)*scale;
+    for(float step=fminf(begin+4.f,end);step>begin;) {
+        Waypoint here=valley_at(&valley,step);
+        float sx=mid+(here.x-map_x)*scale,sy=mid+(here.z-map_z)*scale;
+        if(fminf(fminf(x,y),fminf(sx,sy))>=8.f && fmaxf(fmaxf(x,y),fmaxf(sx,sy))<=MAP_SIZE-8.f) {
+            int next_style=step>=walker.mark;
+            AutoTree path=next_style?future:pasts;
+            if(next_style!=previous_style)tree_array_append(path,@{type:"move",x:x,y:y});
+            tree_array_append(path,@{type:"lineTo",x:sx,y:sy});
+            previous_style=next_style;
+        } else previous_style=-1;
+        if(step>=end)break;
+        x=sx;y=sy;step=fminf(step+4.f,end);
+    }
+    tree_array_append(bits,@{type:"drawPath",stroke:"#90B3A1",lineWidth:2.1,sub:pasts});
+    tree_array_append(bits,@{type:"drawPath",stroke:"#F6DD9A",lineWidth:2.1,sub:future});
+    const float ahead[2]={TRAIL_FIRE_METRE,TRAIL_CAMP_METRE};
+    for(unsigned i=0;i<2;i++) {
+        if(ahead[i]<begin||ahead[i]>end)continue;
+        Waypoint p=valley_at(&valley,ahead[i]);
+        float a=mid+(p.x-map_x)*scale,b=mid+(p.z-map_z)*scale;
+        if(a>8&&a<MAP_SIZE-8&&b>8&&b<MAP_SIZE-8)
+            tree_array_append(bits,@{type:"drawEllipse",x:a-3,y:b-3,width:6,height:6,
+                fill:i?"#FFCA72":"#F38963",stroke:"#FAF8E4",lineWidth:1});
+    }
+    float fx=sinf(map_yaw),fy=-cosf(map_yaw),rx=-fy,ry=fx;
+    const float dx=mid+fx*7,dy=mid+fy*7,bx=mid-fx*4,by=mid-fy*4;
+    add_line(bits,dx,dy,bx+rx*4,by+ry*4,"#EBFBF1",2.2f);
+    add_line(bits,dx,dy,bx-rx*4,by-ry*4,"#EBFBF1",2.2f);
+    add_line(bits,bx-rx*4,by-ry*4,bx+rx*4,by+ry*4,"#EBFBF1",2.2f);
+    ccd_ui_id(root,"aotai-minimap").sub=bits;
+}
 static void fit(AutoTree root) {
     char *panels[]={"aotai-viewport","aotai-sdl","aotai-aim","aotai-overlay"};
     for(unsigned i=0;i<sizeof panels/sizeof *panels;i++) {
@@ -122,9 +245,21 @@ static void fit(AutoTree root) {
     }
     int size=width>=480 ? 176:120;
     ccd_ui_id(root,"aotai-credit").opacity=(width>=650 && height>=330)?1:0;
-    ccd_ui_id(root,"aotai-status").width=size;
+    ccd_ui_id(root,"aotai-status").width=width>=480?228:(int)clampf(width-MAP_SIZE-3*margin,97,212);
     ccd_ui_id(root,"aotai-title").width=size;
     ccd_ui_id(root,"aotai-message").width=width>410?390:width-18;
+    if(debug_open) {
+        AutoTree overlay=ccd_ui_id(root,"aotai-debug-overlay"),items=tree_newarr();
+        tree_array_append(items,@{type:"modifiedContent",id:"aotai-debug-scrim",width:width,
+            height:height,colorbg:"#000000",opacity:.50,sub:tree_newarr()});
+        tree_array_append(items,debug_panel());
+        overlay.sub=items;overlay.width=width;overlay.height=height;
+    }
+}
+static void set_game_controls(AutoTree root,int visible) {
+    ccd_ui_id(root,"aotai-stick-anchor").opacity=visible;
+    ccd_ui_id(root,"aotai-walk-anchor").opacity=visible;
+    ccd_ui_id(root,"aotai-stats-anchor").opacity=visible;
 }
 static void layout(AutoTree root,AutoTree sender) {
     double w=(double)sender.measuredWidth,h=(double)sender.measuredHeight;
@@ -142,17 +277,28 @@ static AutoTree root_nodes(void) {
     aim.accessibilityLabel="右侧拖动转动视角";aim.gestures=pad_gesture(&look);
     tree_array_append(layers,aim);
     AutoTree labels=tree_newarr();
-    tree_array_append(labels,chip("aotai-title","龙王河谷",18,176,37,"#1A3127"));
-    tree_array_append(labels,chip("aotai-status","旧入口 · 0 / 370 m",12,176,25,"#203B2C"));
+    tree_array_append(labels,chip("aotai-title","鳌太线",18,176,37,"#1A3127"));
+    tree_array_append(labels,chip("aotai-status","旧入口 · 0 / 4087 m",12,176,25,"#203B2C"));
     tree_array_append(layers,anchor("aotai-title-anchor","topLeft",@{type:"vstack",spacing:4,sub:labels}));
-    tree_array_append(layers,anchor("aotai-stats-anchor","topRight",chip("aotai-fps","提交 — FPS",12,98,25,"#243A2C")));
+    AutoTree hud=tree_newarr();
+    AutoTree maps=tree_newarr();
+    tree_array_append(maps,canvas("aotai-minimap-background",map_background(),MAP_SIZE,MAP_SIZE));
+    AutoTree minimap=canvas("aotai-minimap",tree_newarr(),MAP_SIZE,MAP_SIZE);
+    minimap.accessibilityLabel="小地图 · 北向上";tree_array_append(maps,minimap);
+    tree_array_append(hud,@{type:"zstack",width:MAP_SIZE,height:MAP_SIZE,sub:maps});
+    tree_array_append(hud,chip("aotai-fps","提交 — FPS",12,MAP_SIZE,25,"#243A2C"));
+    tree_array_append(layers,anchor("aotai-stats-anchor","topRight",@{type:"vstack",spacing:4,sub:hud}));
     tree_array_append(layers,anchor("aotai-stick-anchor","bottomLeft",move_control()));
-    tree_array_append(layers,anchor("aotai-walk-anchor","bottomRight",walk_control()));
+    AutoTree controls=tree_newarr();
+    tree_array_append(controls,control("aotai-debug","Debug",66,41,"#243A2C",&toggle_debug));
+    tree_array_append(controls,walk_control());
+    tree_array_append(layers,anchor("aotai-walk-anchor","bottomRight",@{type:"vstack",spacing:6,sub:controls}));
     AutoTree credit=chip("aotai-credit","© OpenStreetMap contributors · Copernicus DEM",10,274,21,"#203629");
     tree_array_append(layers,anchor("aotai-credit-anchor","bottom",credit));
     AutoTree overlay=tree_newarr();
-    tree_array_append(overlay,chip("aotai-message","正在加载龙王河谷…",15,370,65,"#20382D"));
+    tree_array_append(overlay,chip("aotai-message","正在加载鳌太线…",15,370,65,"#20382D"));
     tree_array_append(layers,@{type:"zstack",id:"aotai-overlay",width:INITIAL_W,height:INITIAL_H,sub:overlay});
+    tree_array_append(layers,@{type:"zstack",id:"aotai-debug-overlay",width:0,height:0,sub:tree_newarr()});
     AutoTree parts=tree_newarr();
     tree_array_append(parts,@{type:"zstack",id:"aotai-viewport",width:INITIAL_W,height:INITIAL_H,sub:layers});
     AutoTree slots=tree_newarr();
@@ -194,16 +340,18 @@ static void report(const char *key,const Meter *m) {
 }
 static void failure(AutoTree root,const char *text) {
     state=-1;forward=strafe=0;
+    set_game_controls(root,0);
     ccd_ui_id(root,"aotai-message").text=text;
     ccd_ui_id(root,"aotai-overlay").opacity=1;
     fprintf(stderr,"LONGWANG runtime: %s\n",text);fflush(stderr);
 }
 static void refresh(AutoTree root) {
-    const int rounded=walker.finished ? 370 : (int)lroundf(walker.progress);
+    const int rounded=walker.finished ? 4087 : (int)lroundf(walker.progress);
     if(last_status!=rounded) {
         char title[96];
-        const char *landmark=walker.finished?"已到达 · 林下步道":rounded<31?"旧入口":rounded<=67?"浅溪渡口":"林下上坡";
-        snprintf(title,sizeof title,"%s · %d / 370 m",landmark,rounded);
+        const char *landmark=walker.finished?"已到达 · 药棚营地":rounded<31?"旧入口":rounded<=67?"浅溪渡口":
+            rounded<=370?"林下上坡":rounded<3520?"湿石林径":rounded<3990?"火烧坡":"药棚营地";
+        snprintf(title,sizeof title,"%s · %d / 4087 m",landmark,rounded);
         ccd_ui_id(root,"aotai-status").text=title;
         last_status=rounded;
     }
@@ -242,13 +390,16 @@ static void tick(AutoTree root,AutoTree sender) {
     }
     Uint64 begun=SDL_GetTicksNS(),dt=begun-last_ns;last_ns=begun;
     if(dt>400000000u){forward=strafe=0;adjust_thumb(root,0,0);}
-    accumulator=fminf(.11f,accumulator+(float)((double)dt/1e9));
+    accumulator=debug_open?0.f:fminf(.11f,accumulator+(float)((double)dt/1e9));
     for(int i=0;i<7 && accumulator>=1.f/60.f;i++) {
         const int assist=walker.assisted;
         if(look_active)walker.assisted=0;
-        walker_step(&walker,&valley,forward,strafe,1.f/60.f);
+        walker_tick(&walker,&valley,forward,strafe);
         if(look_active && !walker.finished)walker.assisted=assist;
         accumulator-=1.f/60.f;
+    }
+    if(!reported_fire&&walker.progress>=TRAIL_FIRE_METRE) {
+        reported_fire=1;printf("LONGWANG reached fire at %.1fm\n",walker.progress);fflush(stdout);
     }
     const int result=video_draw(&walker,(float)((begun-opened_at)%180000000000u)*1.e-9f);
     const Uint64 ended=SDL_GetTicksNS();
@@ -259,6 +410,7 @@ static void tick(AutoTree root,AutoTree sender) {
             // Remove the blocking loading surface after the first real drawable.
             AutoTree overlay=ccd_ui_id(root,"aotai-overlay");overlay.sub=tree_newarr();
             overlay.width=0;overlay.height=0;
+            set_game_controls(root,1);
             printf("LONGWANG first frame %.1fms\n",(double)(ended-started_at)/1e6);fflush(stdout);
         }
     } else if(result<0 && ++fail_streak>=15) {
@@ -279,13 +431,13 @@ static void tick(AutoTree root,AutoTree sender) {
         if(!walker.finished)report("window",&window_meter);
         window_meter=(Meter){0};
     }
-    if(ended-hud_at>=400000000u){hud_at=ended;refresh(root);}
+    if(ended-hud_at>=400000000u){hud_at=ended;refresh(root);if(!debug_open)refresh_minimap(root);}
 }
 int main(void) {
     started_at=SDL_GetTicksNS();
     UIContainer program=ccd_ui_create();
     if(program<0){fputs("LONGWANG CCDUI unavailable\n",stderr);return 1;}
-    AutoTree root=root_nodes();fit(root);
+    AutoTree root=root_nodes();fit(root);set_game_controls(root,0);
     ccd_ui_attach(program,root);
     ccd_ui_show(program,UIShowTypeEditorTab);
     const int status=ccd_ui_start();
