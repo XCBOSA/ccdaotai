@@ -5,7 +5,7 @@
 #include <string.h>
 
 enum { EARTH=0,STONE=1,BARK=2,LEAVES=3,WATER=4,SKY=5,GRASS=6,WOOD=7,MARK=8,
-    ALPINE=9,TINTED_STONE=10,LAKE_WATER=12,RIDGE_STONE=15 };
+    ALPINE=9,TINTED_STONE=10,LAKE_WATER=12,RIDGE_STONE=15,FIR_NEEDLE=16 };
 enum { VERTEX_LIMIT=2920000, INDEX_LIMIT=7500000 };
 static const float tau=6.28318530718f;
 typedef struct { unsigned char r,g,b; } Color;
@@ -883,7 +883,7 @@ int mesh_site(Mesh *m,const Valley *v,unsigned index) {
         for(unsigned i=0;i<n;i++){
             const unsigned char *b=raw+12*i;
             const unsigned role=b[11];
-            if(role>RIDGE_STONE||(role==LAKE_WATER)!=p->water)goto done;
+            if(role>FIR_NEEDLE||(role==LAKE_WATER)!=p->water)goto done;
             m->vertices[j+i]=(Vertex){
                 vec(p->origin.x+(int16_t)model_u16(b)/32.f,p->origin.y+(int16_t)model_u16(b+2)/32.f,
                     p->origin.z+(int16_t)model_u16(b+4)/32.f),

@@ -154,6 +154,21 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float nl=max(dot(n,sun),0.0);
     float ambient=0.64+0.29*saturate(n.y);
     float alpha=1.0;
+    const bool isFirNeedle=role==16.0;
+    if(isFirNeedle) {
+        // The baked frond's two sheets carry UV instead of RGB. Keep the
+        // woody axis and the angled needles, never the rectangular card.
+        const float across=abs(color.r*2.0-1.0);
+        const float axial=color.g;
+        const bool fine=color.b>=.5;
+        const float width=sqrt(max(4.0*axial*(1.0-axial),0.0))*(1.0-.35*axial);
+        const float tooth=abs(fract(axial*(fine?18.0:6.0)-across*(fine?2.9:1.42))-.5);
+        const float rib=fine?.042:.087;
+        const float barb=(fine?.19:.31)+(1.0-across)*.11;
+        if(across>width || (across>rib && tooth>barb)){discard_fragment();}
+        color=mix(float3(.067,.116,.062),float3(.189,.246,.121),across*.55+axial*.29)
+            *mix(.80,1.15,fine?color.b:color.b*2.0);
+    }
     float3 stoneScan=float3(.46,.46,.43);
     float3 lichenScan=stoneScan;
     const bool isRidgeStone=role==15.0;
@@ -206,7 +221,7 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         float3 bark=mix(grainA,grainB,smoothstep(0.19,0.78,abs(n.x)));
         float grey=dot(bark,float3(0.299,0.587,0.114));
         color=mix(bark,float3(grey),0.43)*0.76+color*0.27;
-    } else if(role<3.5) {
+    } else if(role<3.5 || isFirNeedle) {
         // A thin leaf seen from either side. Vein and shadow colors are
         // already baked into its vertices. No world-space blur on the crown.
         n*=step(0.0,dot(n,v))*2.0-1.0;
@@ -341,7 +356,7 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float4 litPoint=lightInfo.matrix*float4(o.world,1.0);
     float2 lightUV=litPoint.xy;
     float edge=max(abs(lightUV.x-0.5),abs(lightUV.y-0.5));
-    if(edge<0.498 && litPoint.z>0.005 && litPoint.z<0.995 && role<8.0 && role!=4.0) {
+    if(edge<0.498 && litPoint.z>0.005 && litPoint.z<0.995 && (role<8.0 || isFirNeedle) && role!=4.0) {
         float2 px=lightInfo.texel.xy;
         float bias=mix(0.00036,0.00165,1.0-saturate(abs(dot(n,sun))));
         float at=litPoint.z-bias;

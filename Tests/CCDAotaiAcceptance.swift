@@ -35,6 +35,10 @@ final class CCDAotaiAcceptance: XCTestCase {
     func testTowerWarmWalk() throws {
         try exerciseTrail(onlyVegetation:false,stations:["塔3"],stationSettle:23,warmWalking:true)
     }
+    func testXiyuanPhotoViews() throws {
+        try exerciseTrail(onlyVegetation:false,
+                          stations:["西塬垭口","西塬营地","西塬营地草甸","西塬季节水源"],stationSettle:16)
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[

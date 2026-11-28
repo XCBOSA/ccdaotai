@@ -165,6 +165,7 @@ try {
         ['liang1-ledge','梁1 岩壁',-6186.910,-2458.810,'feiji-2026-09-27/desktop-liang1-ledge-final',.75],
         ['liang2-crest','梁2 刃脊',-4917.200,-3074.610,'feiji-2026-09-27/desktop-liang2-near',.75],
         ['tower3-overlook','远望塔3',2676.490,-3918.250,'pyramid-2026-09-27/final-tower3-from-tower2',44],
+        ['xiyuan-camp-meadow','西塬营地草甸',5328.93,-3294.35,'xiyuan-2026-09-28/camp-meadow-local',60],
     ].map(([id,name,e,n,source,maxOffset])=>{
         const x=e-origin[0],z=n-origin[2],q=projected({x,z},path);
         if(q.d>maxOffset)throw Error('Archived view moved away from the source trail: '+id);
@@ -197,12 +198,10 @@ try {
     const catalog=sites.flatMap(s=>[s,...photoViews.filter(p=>p.id.startsWith(s.id+'-'))]);
     // Preserve the original catalog order and endpoint shortcut.
     if(catalog.at(-1)?.id!=='dayehai')throw Error('Dayehai must close the catalog');
-    const art=bakeLandmarks(src,world,origin,catalog,structureGround,trailContact);
+    let springCuts=[];
     // Every corner of a 2 m cell touching a catchment must sit below its
     // rim. Lowering only the centre still lets triangles cut through the
     // pond at its edges. Blend the last few samples into the natural bank.
-    if(art.pools.length!==5)throw Error('Unexpected catchment count');
-    const springCuts=art.pools.map(poolCut);
     function upperHeight(x,z) {
         const tx=Math.floor(x/32),tz=Math.floor(z/32);
         const around=[];
@@ -224,6 +223,19 @@ try {
         }
         return h;
     }
+    const rootedTerrain=(e,n)=>{
+        const x=e-origin[0],z=n-origin[2];
+        if(!chosen.has(key(Math.floor(x/32),Math.floor(z/32))))return coarseAt(x,z)+origin[1];
+        const i=Math.floor(x/2)*2,j=Math.floor(z/2)*2;
+        const u=(x-i)*.5,v=(z-j)*.5,q=(x,z)=>Math.round(upperHeight(x,z)*16)/16;
+        const a=q(i,j),b=q(i+2,j),c=q(i,j+2),d=q(i+2,j+2);
+        return origin[1]+(u+v<=1?a+(b-a)*u+(c-a)*v:d+(c-d)*(1-u)+(b-d)*(1-v));
+    };
+    // The authored planting footprints exclude all catchments, so uncut
+    // terrain is exactly what the runtime will load under their roots.
+    const art=bakeLandmarks(src,world,origin,catalog,structureGround,trailContact,rootedTerrain);
+    if(art.pools.length!==5)throw Error('Unexpected catchment count');
+    springCuts=art.pools.map(poolCut);
     const data=Buffer.alloc(16+20*(path.length-1)+built.length*(12+2*17*17));
     data.write('LWA2');data.writeUInt32LE(path.length-1,4);data.writeUInt32LE(built.length,8);
     let pos=16;
@@ -242,8 +254,13 @@ try {
         // woodland on the flanks, not a curtain of trees across the top.
         const d3=Math.hypot((x-wx(thirdBench.x)-18)*.78,(z-wz(thirdBench.z)-5)*1.28);
         const crest=.12+.88*smooth(42,105,d3);
-        for(const v of [Math.max(world.vegetationDensityAt(x,z,'tree'),firRim)*crest,world.vegetationDensityAt(x,z,'shrub'),
-            world.vegetationDensityAt(x,z,'ground')*.78,rock]){
+        const xy=[src.XIYUAN_PASS,src.XIYUAN_CAMP].map(p=>Math.hypot(x-p.x,z-p.z));
+        const close=1-smooth(58,113,Math.min(...xy));
+        // Within the authored camp/pass plots, don't grow a second random
+        // stand or tall generic grass over the real approach/short turf.
+        for(const v of [Math.max(world.vegetationDensityAt(x,z,'tree'),firRim)*crest*(1-.95*close),
+            world.vegetationDensityAt(x,z,'shrub')*(1-.87*close),
+            world.vegetationDensityAt(x,z,'ground')*.78*(1-.83*close),rock]){
             data.writeUInt8(Math.round(clamp(v,0,1)*255),pos++);
         }
         for(let j=0;j<=16;j++)for(let i=0;i<=16;i++){
@@ -268,7 +285,7 @@ try {
     fs.writeFileSync(new URL('aotai-provenance.json',assets),JSON.stringify({
         source:sourceRoute.source,topology:sections.map(p=>p.id),seamMetres:join.d,
         crop:far,origin,courseMetres:end.s,sites,photoViews,modeledSites:art.info,catchments:art.pools,
-        feijiArchive:art.feijiArchive,pyramidArchive:art.pyramidArchive,
+        feijiArchive:art.feijiArchive,pyramidArchive:art.pyramidArchive,xiyuanCover:art.xiyuanCover,
         sourceSha256:{
             osm:sha(fs.readFileSync(nodePath.join(sourceDir,'routeData.json'))),
             dem:manifest.source.sha256,tangkou:lower.sourceSha256,

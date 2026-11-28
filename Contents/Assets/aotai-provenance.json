@@ -452,6 +452,15 @@
       "mark": 36170.649226241585,
       "routeOffset": 41.848515269206125,
       "source": "pyramid-2026-09-27/final-tower3-from-tower2"
+    },
+    {
+      "id": "xiyuan-camp-meadow",
+      "name": "西塬营地草甸",
+      "x": 25240.93,
+      "z": -10878.35,
+      "mark": 39182.413627976704,
+      "routeOffset": 26.58079193703598,
+      "source": "xiyuan-2026-09-28/camp-meadow-local"
     }
   ],
   "modeledSites": {
@@ -462,6 +471,10 @@
     "penjing-camp": {
       "batches": 16,
       "triangles": 282424
+    },
+    "xiyuan-camp": {
+      "batches": 33,
+      "triangles": 274058
     },
     "baiqimiao": {
       "batches": 8,
@@ -500,8 +513,8 @@
       "triangles": 13354
     },
     "xiyuan-spring": {
-      "batches": 3,
-      "triangles": 30950
+      "batches": 2,
+      "triangles": 29606
     },
     "wanxianzhen": {
       "batches": 3,
@@ -635,6 +648,11 @@
     "rejected": 0,
     "viewpoints": {}
   },
+  "xiyuanCover": {
+    "trees": 273,
+    "turf": 573,
+    "estimateBytes": 6397344
+  },
   "sourceSha256": {
     "osm": "94fba290166da957a10468dceace1609ce2ceea1e646a8cfe21a4bbf099d9ce0",
     "dem": "66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
@@ -643,8 +661,8 @@
   "runtime": {
     "aotai-wide.lwg": "2ceed5781e43f49abc0a7b83a8cdb51a160d3d8a4b8a5e082fba62fcd65ba773",
     "aotai-scree.lwr": "f534c9e6a77d8648e2ae375bd72ca7d9fe605978df9030aaa01935f6dd072103",
-    "aotai-upper.lwa": "9199cf52a15088a5171165f87b59b72608d60ed772b0b999976fc122944d422f",
-    "aotai-landmarks.lsm": "d880509118e28b453fedc5a2018349a1b1d88abc2b60e1aaebace3e3f5e5af21",
+    "aotai-upper.lwa": "00e654ac519e0579671f92c787483c5af7d427236bb44cd572adec31a156ed50",
+    "aotai-landmarks.lsm": "13d2ea33a462b592280685cbb7a98686fff63113355275bec55058c87b84184b",
     "aotai-collision.lwc": "4f0a7f41d324005ee014a127736dda13a2d99e8c05fce5e3c2df5d5283222838"
   }
 }

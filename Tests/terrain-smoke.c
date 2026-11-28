@@ -64,6 +64,8 @@ int main(void) {
     assert(walker_teleport(&person,&valley,22322.24f,-11599.40f));
     assert(walker_teleport(&person,&valley,22588.49f,-11502.25f));
     assert(walker_teleport(&person,&valley,23111.92f,-11085.98f));
+    assert(walker_teleport(&person,&valley,25227.f,-10881.80f)); // Camp basin
+    assert(walker_teleport(&person,&valley,25240.93f,-10878.35f)); // Meadow view
     check_archived_ledge(&valley,"liang1-ledge",25389.30f);
     check_archived_ledge(&valley,"liang2-crest",26957.98f);
     assert(mesh_load_plant_library("Assets/plants.lwp"));
@@ -164,6 +166,7 @@ int main(void) {
     for(unsigned i=0;i<ridge.far_count;i++)check_batch(&ridge,ridge.far_tiles[i]);
     mesh_free(&ridge);
     Mesh site={0};unsigned water_parts=0,total_faces=0,catchments=0;
+    unsigned camp_needles=0,camp_turf=0,pass_needles=0,pass_turf=0;
     assert(valley.site_count>100 && valley_landmark_count>=40);
     for(unsigned i=0;i<valley.site_count;i++){
         assert(mesh_site(&site,&valley,i));
@@ -175,9 +178,25 @@ int main(void) {
             assert(check_catchment(&site,&valley)>10);
             catchments++;
         }
+        const Vec focus=valley.site_parts[i].origin;
+        if(focus.x>24710.f&&focus.x<25420.f&&focus.z>-11050.f&&focus.z< -10700.f){
+            assert(!valley.site_parts[i].water);
+            for(unsigned j=0;j<site.used;j++){
+                const Vertex p=site.vertices[j];
+                if(hypotf(p.pos.x-25228.f,p.pos.z+10876.f)<60.f){
+                    camp_needles+=p.color[3]==16;camp_turf+=p.color[3]==6;
+                }
+                if(hypotf(p.pos.x-24911.f,p.pos.z+10879.f)<75.f){
+                    pass_needles+=p.color[3]==16;pass_turf+=p.color[3]==6;
+                }
+            }
+        }
         total_faces+=site.index_count/3;
     }
-    assert(water_parts>=6&&catchments==5&&total_faces>700000);
+    // West Yuan is depicted in the documented dry-season state. Its bank
+    // geometry remains, but it must not contribute a fake water surface.
+    assert(water_parts>=6&&catchments==4&&total_faces>700000);
+    assert(camp_needles>1000&&camp_turf>1000&&pass_needles>1000&&pass_turf>1000);
     mesh_free(&site);
     unsigned last=UINT32_MAX;
     unsigned last_scree=UINT32_MAX;

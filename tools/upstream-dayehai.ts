@@ -17,6 +17,8 @@ export { camp2800Plants } from '@aotai/camp2800Site';
 export { nantianGeometry } from '@aotai/nantianGeometry';
 export { shuiGeometry } from '@aotai/shuiwoziGeometry';
 export { xiyuanGeometry } from '@aotai/xiyuanGeometry';
+export { XIYUAN_CAMP, XIYUAN_HERO, XIYUAN_PASS, xiyuanPad, xiyuanPlants, xiyuanPathAt } from '@aotai/xiyuanSite';
+export { xiyuanGrassGeometry } from '@aotai/xiyuanGrassGeometry';
 export { buildWanxianGeometry } from '@aotai/wanxianGeometry';
 export { baxiantaiGeometry } from '@aotai/baxiantaiGeometry';
 export { penjingPlants } from '@aotai/penjingSite';

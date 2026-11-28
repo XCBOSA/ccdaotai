@@ -12,9 +12,9 @@ export function cutTerrain(p,x,z,h){
     return Math.min(h,h+(p.bed-h)*weight);
 }
 
-export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
+export function bakeLandmarks(src,world,origin,sites,ground,trailContact,terrain=ground) {
     const trailDistance=(x,z)=>trailContact(x,z).d;
-    const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14,ridge:15 };
+    const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14,ridge:15,firNeedle:16 };
     const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
     const rock=(v=.5)=>tint([155,157,146],'stone',.80+v*.30);
     const wood=(v=.5)=>tint([127,107,78],'wood',.75+v*.38);
@@ -145,9 +145,9 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
         }
         commit();
     };
-    const springs=(id,g,palette=(_,i)=>rock(f(g.rocks,i,1)),poolId=id)=>{
+    const springs=(id,g,palette=(_,i)=>rock(f(g.rocks,i,1)),poolId=id,wet=true)=>{
         tagGeo(id,g.rocks,palette);
-        tagGeo(id,g.water,()=>water,{water:true});
+        if(wet)tagGeo(id,g.water,()=>water,{water:true});
         const pool=recordPool(poolId,g.water);
         // The archived outlet contains rootlets and, at 2800, a dark
         // improvised pipe with a blue neck. None of that is a water surface.
@@ -197,6 +197,124 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
             return {mesh,transform:(p,n)=>transformPlant(p,n,t,y)};
         })),woodPlant,{noCollision:true,cell:40});
     }
+    // Keep the individually authored margins of the Xiyuan clearing. Bake a
+    // bounded set of rooted trees and low turf once instead of spawning and
+    // rebuilding them on the WASM draw thread while the player turns.
+    const xiyuanCover=(()=>{
+        const points=[src.XIYUAN_HERO,src.XIYUAN_CAMP,src.XIYUAN_PASS];
+        const distance=t=>Math.min(...points.map(v=>Math.hypot(t.x-v.x,t.z-v.z)));
+        const placements=src.xiyuanPlants().filter(t=>distance(t)<132);
+        const sceneClear=t=>trailDistance(t.x,t.z)>2.6&&src.xiyuanPathAt(t.x,t.z).distance>2.65;
+        const fixed=t=>!t.id.startsWith('xiyuan-fir-')&&!t.id.startsWith('xiyuan-turf-');
+        const noise=(x,z)=>.5+.5*Math.sin(x*.107-z*.173)*Math.sin(z*.297+x*.041);
+        const trees=placements.filter(t=>(t.model<6||t.model>=8)&&sceneClear(t))
+            .sort((a,b)=>Number(fixed(b))-Number(fixed(a))||distance(a)-distance(b));
+        const treeCells=new Set(),selected=[];
+        for(const t of trees){
+            const size=distance(t)<49?6:distance(t)<88?10:14;
+            const cell=[size,Math.floor(t.x/size),Math.floor(t.z/size)].join(':');
+            if(treeCells.has(cell)&&!fixed(t))continue;
+            treeCells.add(cell);selected.push(t);
+        }
+        const models=new Map(),load=(t,lod,timberline=false)=>{
+            const id=t.model+':'+lod+':'+Number(timberline);
+            if(!models.has(id)){
+                const mesh=t.model>=8?src.penjingModel(t.model-6,lod,true,true):
+                    t.model<6?src.camp2800Model(t.model-4,lod,true,lod===2&&!timberline,timberline?.67:1):
+                    src.xiyuanGrassGeometry(t.model,Math.min(2,lod),true);
+                if(lod===3){
+                    // Each archived blade is a 5-point, 3-triangle strip.
+                    // Drop whole blades instead of reducing vertex precision.
+                    const small={positions:[],normals:[],colors:[],indices:[]};
+                    for(let i=0;i<mesh.indices.length;i+=9){
+                        if((i/9+t.model)%3!==0)continue;
+                        const root=mesh.indices[i],dst=small.positions.length/3;
+                        for(let j=0;j<5;j++) {
+                            small.positions.push(...mesh.positions.slice(3*(root+j),3*(root+j+1)));
+                            small.normals.push(...mesh.normals.slice(3*(root+j),3*(root+j+1)));
+                            small.colors.push(...mesh.colors.slice(4*(root+j),4*(root+j+1)));
+                        }
+                        for(let j=0;j<9;j++) {
+                            const index=mesh.indices[i+j]-root;
+                            if(index<0||index>=5)throw Error('Unexpected Xiyuan grass topology');
+                            small.indices.push(dst+index);
+                        }
+                    }
+                    models.set(id,small);
+                }else{
+                    // Near sprays retain separate needles. Mid- and far-LOD
+                    // fronds carry a wider six-lobe silhouette rather than
+                    // changing opacity with the camera's screen coordinates.
+                    if(t.model<6&&lod===2)for(let i=0;i<mesh.colors.length;i+=4)
+                        if(mesh.colors[i]===7)mesh.colors[i+3]*=.5;
+                    models.set(id,mesh);
+                }
+            }
+            return models.get(id);
+        };
+        const woodBatch=[],turfBatch=[];
+        let bytes=0;
+        const bytesOf=g=>4*g.positions.length+2*g.indices.length+64;
+        for(const t of selected){
+            const d=distance(t),lod=d<17?1:2,mesh=load(t,lod,d>=17&&d<47),cost=bytesOf(mesh);
+            if(bytes+cost>4800000)continue;
+            bytes+=cost;
+            const y=terrain(t.x,t.z)-.22;
+            const wide=t.model<6?1.16+noise(t.x+9,t.z)*.43:1;
+            const tall=t.model<6?.85+noise(t.x,t.z+11)*.16:1;
+            woodBatch.push({mesh,transform:(p,n)=>transformPlant(
+                [p[0]*wide,p[1]*tall,p[2]*wide],[n[0]/wide,n[1]/tall,n[2]/wide],t,y)});
+        }
+        const turf=placements.filter(t=>t.model===6||t.model===7)
+            .filter(t=>trailDistance(t.x,t.z)>.88&&src.xiyuanPathAt(t.x,t.z).distance>.75);
+        turf.sort((a,b)=>distance(a)-distance(b));
+        // Preserve irregular source density across the slope; interlocking
+        // turf clusters outside the near view can use the simplest geometry.
+        const grassCells=new Set();
+        const grassBytes=[0,0],grassBudgets=[900000,700000];
+        for(const t of turf){
+            const d=distance(t),size=d<22?2:d<54?3.8:d<92?5.4:8;
+            const spot=[size,Math.floor(t.x/size),Math.floor(t.z/size)].join(':');
+            if(grassCells.has(spot)||noise(t.x,t.z)<.12)continue;
+            grassCells.add(spot);
+            const side=Math.hypot(t.x-src.XIYUAN_PASS.x,t.z-src.XIYUAN_PASS.z)<
+                Math.hypot(t.x-src.XIYUAN_CAMP.x,t.z-src.XIYUAN_CAMP.z)?1:0;
+            let mesh=load(t,d<5?1:d<12?2:3),cost=bytesOf(mesh);
+            // Reserve at least half the budget for the grass slope, so a
+            // handful of detailed tufts cannot crowd out the mid-ground.
+            if(d<12&&grassBytes[side]+cost>grassBudgets[side]*.50){
+                mesh=load(t,3);cost=bytesOf(mesh);
+            }
+            if(grassBytes[side]+cost>grassBudgets[side])continue;
+            grassBytes[side]+=cost;
+            const y=terrain(t.x,t.z),gx=(terrain(t.x+.5,t.z)-terrain(t.x-.5,t.z)),
+                gz=(terrain(t.x,t.z+.5)-terrain(t.x,t.z-.5)),trim=1-.55*src.xiyuanPad(t.x,t.z);
+            turfBatch.push({mesh,transform:(p,n)=>{
+                const [q,nn]=transformPlant(p,n,t,y-.018);
+                const spread=1.10+noise(t.x-8,t.z+4)*.20;
+                q[0]=t.x+(q[0]-t.x)*spread;q[2]=t.z+(q[2]-t.z)*spread;
+                q[1]=y-.018+(q[1]-y+.018)*trim*1.28+gx*(q[0]-t.x)+gz*(q[2]-t.z);
+                return [q,nn];
+            }});
+        }
+        tagGeo('xiyuan-camp',merge(woodBatch),(g,i)=>{
+            const v=f(g,i,3),role=f(g,i,0);
+            if(role===0)return tint([104,88,69],'wood',.76+.30*v);
+            if(role===1)return tint([163,151,125],'wood',.77+.25*v);
+            // These crossed sheets are not leaves: their source material
+            // cuts out fine needle silhouettes using lateral and axial UV.
+            if(role===7)return [1,2,3].map(k=>Math.round(255*f(g,i,k))).concat(material.firNeedle);
+            return tint([65,88,43],'foliage',.76+.29*v);
+        },{noCollision:true,cell:64});
+        tagGeo('xiyuan-camp',merge(turfBatch),(g,i)=>{
+            const x=g.positions[3*i],z=g.positions[3*i+2],v=noise(x,z);
+            return v>.49?tint([116,125,64],'grass',.83+v*.23):tint([123,110,71],'grass',.86+v*.25);
+        },{noCollision:true,cell:48});
+        const report={trees:woodBatch.length,turf:turfBatch.length,estimateBytes:bytes+grassBytes[0]+grassBytes[1]};
+        console.log('Xiyuan source plants:',JSON.stringify(report));
+        if(report.trees<24||report.turf<250)throw Error('Xiyuan woodland archive is underrepresented');
+        return report;
+    })();
     const bq=src.baiqiGeometry(ground,true).stone;
     tagGeo('baiqimiao',bq,(g,i)=>f(g,i,0)>1.5?tint([193,190,167],'stone',1.09):rock(f(g,i,1)));
     for(const [i,site] of src.NAVIGATION_SITES.entries()){
@@ -238,7 +356,7 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
         if(id===6)return tint([156,145,121],'wood',.79+detail*.42);
         if(id===7)return tint([130,140,143],'metal',.73+detail*.43);
         return rock(detail);
-    });
+    },'xiyuan-spring',false);
     for(const [id,name] of [['wanxianzhen','cairns'],['leigongmiao','ruin']]){
         const g=src.buildWanxianGeometry(name,{heightAt:ground},true);
         tagGeo(id,g.rock[1],(g,i)=>tint([f(g,i,0)*220,f(g,i,1)*220,f(g,i,2)*215],'stone'));
@@ -649,5 +767,5 @@ export function bakeLandmarks(src,world,origin,sites,ground,trailContact) {
         for(let j=0;j<256;j++)collider.writeInt16LE(patch.heights[j],at+4+j*2);
     }
     console.log(`Landmark geometry: ${Object.keys(info).length} sites, ${chunks.length} batches, ${(data.length/1048576).toFixed(2)} MiB.`);
-    return {data,info,collider,pools,feijiArchive,pyramidArchive};
+    return {data,info,collider,pools,feijiArchive,pyramidArchive,xiyuanCover};
 }

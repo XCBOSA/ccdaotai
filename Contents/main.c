@@ -296,6 +296,8 @@ static const ScenicApproach scenic_approaches[]={
     {"tower2",-266.25f,-97.15f,16.f,-18.f,7.f},
     {"tower3",-590.20f,-468.61f,49.f,-19.f,7.f},
     {"tower3-overlook",0.f,0.f,0.f,0.f,0.f},
+    {"xiyuan-camp",7.07f,-6.45f,8.07f,-.65f,1.95f},
+    {"xiyuan-camp-meadow",0.f,0.f,-38.f,4.5f,2.4f},
     {"sanguandian",-19.46f,-5.22f,0.f,0.f,.62f},
     {"eryehai",-33.46f,36.51f,-12.75f,-40.76f,4.0f},
     {"shuiwozi-spring",2.07f,3.54f,.02f,-.01f,.35f},
