@@ -18,6 +18,9 @@ final class CCDAotaiAcceptance: XCTestCase {
     func testDashiheSourcePhotoView() throws {
         try exerciseTrail(onlyVegetation:false,stations:["大石河"])
     }
+    func testFeijiRidgePhotoViews() throws {
+        try exerciseTrail(onlyVegetation:false,stations:["飞机梁","梁1","梁2","梁3"],stationSettle:16)
+    }
     func testDayehaiFeatureTour() throws {try exerciseTrail(onlyVegetation:false,photos:true)}
     func testWesternRidgeLandmarks() throws {
         try exerciseTrail(onlyVegetation:false, stations:[
@@ -38,7 +41,7 @@ final class CCDAotaiAcceptance: XCTestCase {
     }
 
     private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
-                               autosave:Bool=false,stations:[String]=[]) throws {
+                               autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -190,7 +193,7 @@ final class CCDAotaiAcceptance: XCTestCase {
             debug("第三人称")
             debug("返回游戏")
             for (n,name) in stations.enumerated() {
-                visitUsingCatalog(name,String(format:"station-%02d-%@",n+1,name),9)
+                visitUsingCatalog(name,String(format:"station-%02d-%@",n+1,name),stationSettle)
             }
             let log=terminal()
             XCTAssertEqual(log.components(separatedBy:"map teleport").count-1,stations.count)

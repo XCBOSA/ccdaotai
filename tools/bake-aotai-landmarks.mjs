@@ -12,7 +12,7 @@ export function cutTerrain(p,x,z,h){
     return Math.min(h,h+(p.bed-h)*weight);
 }
 
-export function bakeLandmarks(src,world,origin,sites,ground) {
+export function bakeLandmarks(src,world,origin,sites,ground,trailDistance) {
     const material={ foliage:3,grass:6,stone:10,metal:11,water:12,wood:13,paint:14 };
     const tint=(rgb,kind,value=1)=>[...rgb.map(c=>Math.round(Math.max(0,Math.min(255,c*value)))),material[kind]];
     const rock=(v=.5)=>tint([155,157,146],'stone',.80+v*.30);
@@ -251,6 +251,133 @@ export function bakeLandmarks(src,world,origin,sites,ground) {
     buildLakeBuildings();
     buildRiverSites();
     buildFeijiMemorial();
+    buildFeijiLandforms();
+
+    function buildFeijiLandforms(){
+        const anchors=sites.filter(p=>['feijiliang','liang1','liang2','liang3'].includes(p.id))
+            .map(p=>({...p,wx:p.x+origin[0],wz:p.z+origin[2]}));
+        const closest=(x,z)=>anchors.reduce((a,b)=>Math.hypot(x-a.wx,z-a.wz)<Math.hypot(x-b.wx,z-b.wz)?a:b);
+        const palette=(g,i)=>tint([169,169,152],'stone',f(g,i,3));
+        const copyColor=(g,i)=>Array.from(g.colors.slice(i*4,i*4+4));
+        const archive={};
+        for(const s of src.FEIJI_RIBS){
+            const target=closest(s.x,s.z),d=Math.hypot(s.x-target.wx,s.z-target.wz);
+            if(d>550)continue;
+            const radius=s.faces.reduce((r,f)=>f.points.reduce((m,p)=>Math.max(m,Math.hypot(p[0],p[2])),r),0);
+            // Keep the real tread open on both sides of each bend. The
+            // imported, closed rocks that are kept also own their collider.
+            if(trailDistance(s.x,s.z)<radius*1.18+2.25)continue;
+            const out=archive[target.id]??={positions:[],normals:[],colors:[],indices:[],keys:new Map()};
+            const near=d<125,div=near?13:d<250?8:5;
+            src.ridgeStoneGeometry(s,near?0:1,(...face)=>{
+                for(const v of face){
+                    const key=v.p.join(',')+':'+v.n.map(n=>n.toFixed(4)).join(',');
+                    let i=out.keys.get(key);
+                    if(i===undefined){
+                        i=out.positions.length/3;out.keys.set(key,i);
+                        out.positions.push(...v.p);out.normals.push(...v.n);
+                        out.colors.push(0,0,0,.77+.19*Math.max(0,v.n[1])+(s.variant%1)*.13);
+                    }
+                    out.indices.push(i);
+                }
+            },div,{meshNormals:true});
+        }
+        for(const [id,g] of Object.entries(archive))tagGeo(id,g,palette,{cell:96});
+
+        // Photo-scale foreground relief. Shape distributions are distinct:
+        // embedded slabs, angular ledge, tilting blade and downslope scree.
+        // Heights still come from the source, not from a flat stage.
+        const patch=(builder,dx,dz,w,h,d,angle,base,weathered=null)=>{
+            const x=builder.origin.x+dx,z=builder.origin.z+dz;
+            if(trailDistance(x,z)<Math.hypot(w,d)*.62+1.25)return;
+            const gradeX=(ground(x+1,z)-ground(x-1,z))*.5;
+            const gradeZ=(ground(x,z+1)-ground(x,z-1))*.5;
+            if(weathered&&w>1.65){
+                // Build the ledge from its own seeded fracture planes. A
+                // slanted radial surface keeps breaks and facets without
+                // leaving a rectangular wall of repeated cuboids.
+                const raw=src.fracturedStone(builder.rand);
+                const points=raw.flatMap(f=>f.points);
+                const lo=[0,1,2].map(i=>Math.min(...points.map(p=>p[i])));
+                const hi=[0,1,2].map(i=>Math.max(...points.map(p=>p[i])));
+                const cs=Math.cos(angle),sn=Math.sin(angle);
+                const lean=(builder.rand()-.5)*.62;
+                const variant=builder.rand();
+                const faces=raw.map(face=>({...face,points:face.points.map(p=>{
+                    const a=(p[0]-lo[0])/(hi[0]-lo[0])-.50;
+                    const b=(p[1]-lo[1])/(hi[1]-lo[1])-.48;
+                    const c=(p[2]-lo[2])/(hi[2]-lo[2])-.50;
+                    const u=a*w*cs-c*d*sn,v=a*w*sn+c*d*cs;
+                    return [u+b*h*lean,b*h+(u*gradeX+v*gradeZ)*.78,v];
+                })}));
+                const color=tint([166,165,150],'stone',.72+.26*variant);
+                const y=ground(x,z)+h*.13;
+                src.ridgeStoneGeometry({x,y,z,faces,variant,relief:.42},0,(...tri)=>{
+                    for(const v of tri){
+                        weathered.indices.push(weathered.positions.length/3);
+                        weathered.positions.push(...v.p);weathered.normals.push(...v.n);
+                        weathered.colors.push(...color);
+                    }
+                },w>4?9:6,{meshNormals:true,sharpness:10});
+                return;
+            }
+            const first=builder.positions.length;
+            builder.stone(dx,ground(x,z)-base+h*.12,dz,w,h,d,
+                tint([168,167,151],'stone',.72+.37*builder.rand()),angle);
+            for(let i=first;i<builder.positions.length;i+=3){
+                const tilt=(builder.positions[i]-x)*gradeX+(builder.positions[i+2]-z)*gradeZ;
+                builder.positions[i+1]+=tilt*.72;
+                const [nx,ny,nz]=builder.normals.slice(i,i+3);
+                const n=[nx-ny*gradeX*.72,ny,nz-ny*gradeZ*.72],length=Math.hypot(...n);
+                if(length>1e-8)for(let axis=0;axis<3;axis++)builder.normals[i+axis]=n[axis]/length;
+            }
+        };
+        for(const a of anchors){
+            const {wx:x,wz:z,id}=a,base=ground(x,z);
+            const b=new src.SiteMeshBuilder({x,z,base});
+            const shaped={positions:[],normals:[],colors:[],indices:[]};
+            if(id==='feijiliang'){
+                for(let i=0;i<120;i++){
+                    const dx=-43+75*b.rand(),dz=-46+89*b.rand();
+                    if(Math.hypot(dx,dz)<6)continue;
+                    const w=.6+3.8*b.rand()**2;
+                    patch(b,dx,dz,w,w*(.26+b.rand()*.28),w*(.68+b.rand()*.33),1.0+b.rand()*.88,base);
+                }
+            }else if(id==='liang1'){
+                for(let i=0;i<48;i++){
+                    const dx=-25+73*b.rand(),dz=8+15*b.rand()+Math.sin(dx*.11)*3;
+                    const w=.8+7.5*b.rand()**2;
+                    patch(b,dx,dz,w,w*(.35+b.rand()*.38),w*(.45+b.rand()*.29),.21+b.rand()*.3,base,shaped);
+                }
+                const p=[[-23,13,.97,.22],[-15,9,.67,-.88],[-34,16,.70,.38],[-27,20,.64,.46]];
+                const parts=p.map(([dx,dz,scale,yaw],i)=>{
+                    const x1=x+dx,z1=z+dz;
+                    if(trailDistance(x1,z1)<5)return null;
+                    return {mesh:src.penjingModel(i%2?3:2,i<2?0:1,true),
+                        transform:(p,n)=>transformPlant(p,n,{x:x1,z:z1,yaw,scale},ground(x1,z1)-.035)};
+                }).filter(Boolean);
+                tagGeo(id,merge(parts),woodPlant,{noCollision:true});
+            }else if(id==='liang2'){
+                for(let i=0;i<78;i++){
+                    const dx=-46+89*b.rand(),slant=Math.sin(dx*.10)*2.5;
+                    const dz=slant+5+b.rand()*18;
+                    const w=.65+4.6*b.rand()**1.6;
+                    patch(b,dx,dz,w,w*(.31+b.rand()*.39),w*(.48+b.rand()*.38),-.7+b.rand()*.55,base,shaped);
+                }
+            }else{
+                // Liang 3 is an open hillside with streaks of angular scree
+                // separated by turf. Do not copy the Liang 1 cliff here.
+                for(let i=0;i<124;i++){
+                    const dx=3+82*b.rand(),band=i%3,along=b.rand();
+                    const dz=-63+band*29+.45*dx+along*9+3.8*Math.sin(dx*.11+band);
+                    const w=.38+3.7*b.rand()**2.15;
+                    patch(b,dx,dz,w,w*(.18+b.rand()*.29),w*(.6+b.rand()*.5),1.1+b.rand()*.44,base);
+                }
+            }
+            tagGeo(id,b.finish(),copyColor,{cell:84});
+            tagGeo(id,shaped,copyColor,{cell:84});
+        }
+    }
 
     function buildSpringSedges(p,pool){
         const cut=poolCut(pool),base=pool.level+origin[1];

@@ -167,7 +167,14 @@ try {
     }
     const built=[...chosen.values()].sort((a,b)=>a.z-b.z||a.x-b.x);
     if(!built.length||built.length>16000)throw Error('Unsupported terrain tile count');
-    const art=bakeLandmarks(src,world,origin,sites,structureGround);
+    const thirdBench=sites.find(s=>s.id==='liang3');
+    const trailDistance=(x,z)=>{
+        const p={x:x-origin[0],z:z-origin[2]};
+        // Only distances near the tread affect authored objects; the index
+        // covers the whole protection envelope, even around a tight turn.
+        return projected(p,path,cells.get(key(Math.floor(p.x/32),Math.floor(p.z/32)))?.indices??[]).d;
+    };
+    const art=bakeLandmarks(src,world,origin,sites,structureGround,trailDistance);
     // Every corner of a 2 m cell touching a catchment must sit below its
     // rim. Lowering only the centre still lets triangles cut through the
     // pond at its edges. Blend the last few samples into the natural bank.
@@ -205,7 +212,14 @@ try {
         const x=wx(t.x*32+16),z=wz(t.z*32+16);
         const rock=Math.max(src.stoneSeaStone(x,z),src.pyramidStone(x,z),src.wanxianStone(x,z),src.dongyuanStone(x,z),
             src.feijiStoneAt(x,z),src.maijiStoneAt(x,z),src.aoshanStoneAt(x,z));
-        for(const v of [world.vegetationDensityAt(x,z,'tree'),world.vegetationDensityAt(x,z,'shrub'),
+        // Browser places this conifer belt from a separate field, so the
+        // generic cover query omits it. Restore that source field in CCD.
+        const firRim=src.feijiCoverAt(x,z)>.01?src.feijiForestAt(x,z,structureGround(x,z))*.83:0;
+        // Photos show an open shoulder on the Liang 3 crest with dark
+        // woodland on the flanks, not a curtain of trees across the top.
+        const d3=Math.hypot((x-wx(thirdBench.x)-18)*.78,(z-wz(thirdBench.z)-5)*1.28);
+        const crest=.12+.88*smooth(42,105,d3);
+        for(const v of [Math.max(world.vegetationDensityAt(x,z,'tree'),firRim)*crest,world.vegetationDensityAt(x,z,'shrub'),
             world.vegetationDensityAt(x,z,'ground')*.78,rock]){
             data.writeUInt8(Math.round(clamp(v,0,1)*255),pos++);
         }
