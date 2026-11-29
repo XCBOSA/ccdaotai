@@ -647,6 +647,33 @@ static void fir(Mesh *m,Vec root,float h,int lod,uint32_t *s) {
     }
 }
 typedef struct {Vertex *vertices;uint32_t *indices;unsigned count,index_count;} PlantShape;
+typedef struct {unsigned r,g,b;} PlantTint;
+static PlantTint plant_tint(int kind,Vec root) {
+    const PlantTint green={128,128,128};
+    if(kind==PLANT_FIRS)return green;
+    // A world-fixed pattern makes sunlit slope, damp pockets and red
+    // undergrowth read as neighbouring patches, not random leaves or tiles.
+    const float exposure=.61f*sinf(root.x*.040f+root.z*.029f)*
+        cosf(root.z*.050f-root.x*.016f)+.39f*sinf(root.x*.096f-root.z*.074f);
+    if(kind==PLANT_GRASSES)
+        return exposure>.39f?(PlantTint){205,139,92}:
+            exposure<-.43f?(PlantTint){122,139,119}:green;
+    if(exposure>.51f||(kind==PLANT_SHRUBS&&exposure>.27f))
+        return exposure>.72f?(PlantTint){312,63,112}:(PlantTint){278,83,97};
+    if(exposure>.20f)return (PlantTint){219,140,84};
+    if(exposure<-.50f)return (PlantTint){151,135,93};
+    return green;
+}
+static void tint_plant_vertices(Vertex *vertices,unsigned count,PlantTint tint) {
+    if(tint.r==128&&tint.g==128&&tint.b==128)return;
+    for(unsigned i=0;i<count;i++){
+        unsigned char *c=vertices[i].color;
+        if(c[3]!=LEAVES&&c[3]!=GRASS)continue;
+        const unsigned r=((unsigned)c[0]*tint.r+64)>>7,g=((unsigned)c[1]*tint.g+64)>>7,
+            b=((unsigned)c[2]*tint.b+64)>>7;
+        c[0]=(unsigned char)(r>255?255:r);c[1]=(unsigned char)(g>255?255:g);c[2]=(unsigned char)(b>255?255:b);
+    }
+}
 static PlantShape plant_shapes[PLANT_KINDS][PLANT_VARIANTS][PLANT_LEVELS];
 static int plants_loaded;
 static void build_plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) {
@@ -657,9 +684,13 @@ static void build_plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *
     else tree(m,root,scale,lod,vec(0,0,0),0,seed);
 }
 static void plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) {
-    if(!plants_loaded){build_plant(m,kind,root,scale,lod,seed);return;}
-    const PlantShape *shape=&plant_shapes[kind][random32(seed)%PLANT_VARIANTS][lod];
     const unsigned base=m->used,first=m->index_count;
+    if(!plants_loaded){
+        build_plant(m,kind,root,scale,lod,seed);
+        if(m->used>base)tint_plant_vertices(m->vertices+base,m->used-base,plant_tint(kind,root));
+        return;
+    }
+    const PlantShape *shape=&plant_shapes[kind][random32(seed)%PLANT_VARIANTS][lod];
     if(!reserve_vertices(m,base+shape->count)||!reserve_indices(m,first+shape->index_count))return;
     Vertex *out=m->vertices+base;
     memcpy(out,shape->vertices,shape->count*sizeof *out);
@@ -670,6 +701,7 @@ static void plant(Mesh *m,int kind,Vec root,float scale,int lod,uint32_t *seed) 
         out[i].pos.y=out[i].pos.y*scale+root.y;
         out[i].pos.z=out[i].pos.z*scale+root.z;
     }
+    tint_plant_vertices(out,shape->count,plant_tint(kind,root));
     for(unsigned i=0;i<shape->index_count;i++)m->indices[first+i]=base+shape->indices[i];
     m->used+=shape->count;m->index_count+=shape->index_count;
 }
