@@ -41,6 +41,44 @@ float noise2(float2 p) {
 float hills(float2 p) {
     return noise2(p)*0.58+noise2(p*2.12+17.1)*0.27+noise2(p*4.08-7.5)*0.15;
 }
+// Stratocumulus in the valley inversion. Accumulate a world-space volume,
+// truncated by the first terrain hit, so spurs cut through the wisps rather
+// than appearing in front of a sheet pasted onto the horizon.
+float4 cloudSea(float3 eye,float3 dir,float range,float time) {
+    if(eye.y<1420.0 || dir.y>=-.002 || range<140.0){return float4(0.0);}
+    const float entry=max(0.0,(1540.0-eye.y)/dir.y);
+    const float stop=min(min(range,10600.0),(1110.0-eye.y)/dir.y);
+    if(stop<=entry+3.0){return float4(0.0);}
+    const float cycle=time*.034906585;
+    const float2 wind=float2(sin(cycle)*47.0,cos(cycle)*31.0);
+    const float stride=(stop-entry)/6.0;
+    float3 lightSum=float3(0.0);
+    float transmission=1.0;
+    for(int i=0;i<6;i++) {
+        const float t=entry+(float(i)+.51)*stride;
+        const float3 at=eye+dir*t;
+        const float2 e=at.xz+wind;
+        const float2 p=float2(dot(e,float2(.84,.54)),dot(e,float2(-.54,.84)));
+        const float region=noise2(p*.00062+float2(11.4,4.4));
+        const float2 q=p*.00228+float2(at.y*.0057,-at.y*.0051);
+        const float billow=noise2(q+float2(7.2,3.4));
+        const float curl=noise2(q*2.48+float2(at.y*.0023,18.0));
+        const float cloudTop=1270.0+region*175.0+billow*82.0+curl*36.0;
+        const float envelope=smoothstep(1110.0,1240.0,at.y)*(1.0-smoothstep(cloudTop-67.0,cloudTop+32.0,at.y));
+        const float cover=smoothstep(.29,.64,region*.60+billow*.30+curl*.10);
+        const float farFade=1.0-smoothstep(4200.0,10600.0,t);
+        const float opacity=1.0-exp(-min(stride,880.0)*envelope*cover*farFade*.0095);
+        const float towardSun=noise2(q+float2(6.91,3.14));
+        const float crest=smoothstep(cloudTop-182.0,cloudTop+22.0,at.y);
+        const float radiance=saturate(.34+.51*crest+1.14*(billow-towardSun)+.12*curl);
+        const float3 body=mix(float3(.51,.63,.745),float3(.994,.98,.938),radiance);
+        const float3 aerial=mix(body,float3(.68,.78,.827),smoothstep(1850.0,10600.0,t)*.88);
+        lightSum+=transmission*opacity*aerial;
+        transmission*=1.0-opacity;
+    }
+    const float opacity=1.0-transmission;
+    return float4(lightSum/max(.001,opacity),opacity*smoothstep(1420.0,1535.0,eye.y));
+}
 float3 skyColor(float3 d) {
     float3 sun=normalize(float3(-0.51,0.56,-0.64));
     float y=max(d.y,0.0);
@@ -77,13 +115,13 @@ vertex Varying relayVertex(Input v [[stage_in]],constant CameraData &c [[buffer(
     o.world=v.at;
     o.normal=normalFromOct(v.oct);
     o.color=v.color.rgb;
-    o.mat=float2(role,role==4.0?v.color.r*2.0-1.0:v.color.r);
+    o.mat=float2(role,(role==4.0||role==19.0)?v.color.r*2.0-1.0:v.color.r);
     if(role>4.5 && role<5.5) {
         o.pos=float4(v.at.xy,0.9999997,1.0);
         o.world=c.forwardDir.xyz+c.rightScale.xyz*v.at.x*c.rightScale.w
             +c.upScale.xyz*v.at.y*c.upScale.w;
     } else {
-        if(role>3.5 && role<4.5) {
+        if((role>3.5 && role<4.5)||role==19.0) {
             float a=v.at.x*2.6+v.at.z*1.14+c.eyeTime.w*2.9;
             float b=v.at.z*3.7-v.at.x*0.8+c.eyeTime.w*1.9;
             o.world.y+=sin(a)*0.012+sin(b)*0.009;
@@ -142,7 +180,9 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     texture2d<float> reflectedScene [[texture(3)]],sampler reflectedSampler [[sampler(3)]]) {
     float role=o.mat.x;
     if(role>4.5 && role<5.5) {
-        return float4(saturate(skyColor(normalize(o.world))),1.0);
+        const float3 ray=normalize(o.world);
+        const float4 sea=cloudSea(c.eyeTime.xyz,ray,24000.0,c.eyeTime.w);
+        return float4(saturate(mix(skyColor(ray),sea.rgb,sea.a)),1.0);
     }
     float3 view=c.eyeTime.xyz-o.world;
     float dist=length(view);
@@ -233,7 +273,7 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         color+=float3(0.15,0.15,0.08)*(g2*g2*g2*0.19);
         ambient=0.74+0.18*abs(n.y);
         nl=max(facingSun,0.0);
-    } else if(role<4.5) {
+    } else if(role<4.5 || role==19.0) {
         float t=c.eyeTime.w;
         float wA=p.x*2.6+p.y*1.14+t*2.9;
         float wB=p.y*3.7-p.x*0.8+t*1.9;
@@ -252,6 +292,13 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
         float foam=smoothstep(0.84,0.99,abs(o.mat.y))*smoothstep(0.62,0.87,noise2(p*4.4+t*0.49));
         color=mix(water,reflected,fresnel)+float3(0.72,0.70,0.60)*glint*0.72+foam*0.17;
         alpha=mix(0.76,0.99,fresnel)*(1.0-0.43*smoothstep(0.70,1.0,abs(o.mat.y)));
+        if(role==19.0){
+            const float bank=abs(o.mat.y);
+            const float shallows=noise2(p*3.35+t*.18);
+            const float edgeFade=1.0-smoothstep(.53+shallows*.19,.99,bank);
+            alpha*=edgeFade;
+            color=mix(color,float3(.38,.48,.43),smoothstep(.51,.83,bank)*.27);
+        }
         nl=0.0;
         ambient=1.0;
     } else if(role<6.5) {
@@ -332,6 +379,25 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
             alpha=.33+.52*fresnel;
         }
         ambient=1;nl=0;
+    } else if(role==18.0) {
+        const float damp=noise2(float2((p.x+p.y)*1.82,o.world.y*3.85));
+        const float drip=noise2(float2((p.x-p.y)*6.1,o.world.y*.56));
+        color*=mix(.74,1.27,damp)*mix(.68,1.,drip);
+        ambient=.96;nl=0;
+    } else if(role==17.0) {
+        const float time=c.eyeTime.w;
+        const float axis=dot(p,float2(.81,.57));
+        const float rapids=1.0-smoothstep(.42,.91,abs(n.y));
+        const float advect=o.world.y*1.53+axis*.44+time*2.24;
+        const float fingers=hills(float2(axis*7.1,advect));
+        const float bubbly=noise2(float2(axis*11.2,advect*5.4));
+        const float white=smoothstep(.43,.79,fingers*.67+bubbly*.38)
+            *mix(.40,1.0,max(rapids,smoothstep(.56,.87,color.g)));
+        const float fresnel=.12+.44*pow(1.0-saturate(abs(dot(n,v))),4.0);
+        const float3 deep=mix(float3(.065,.194,.171),float3(.24,.46,.42),fingers);
+        const float3 bounce=mix(deep,skyColor(reflect(-v,n))*.68,fresnel);
+        color=mix(bounce,float3(.83,.91,.88),white);
+        ambient=1;nl=0;
     } else if(role>12.5 && role<13.5) {
         const float2 grain=float2(p.x*3.2+p.y*1.7,o.world.y*.55);
         const float3 sample=surfaces.sample(surfaceSampler,tileUV(grain,float2(0,1))).rgb;
@@ -388,5 +454,7 @@ fragment float4 relayFragment(Varying o [[stage_in]],constant CameraData &c [[bu
     float density=mix(.00108,.00044,smoothstep(1100,1800,o.world.y))+heightFog*0.00127;
     float mist=1.0-exp(-dist*density);
     float3 haze=float3(0.550,0.680,0.758);
-    return float4(saturate(mix(lit,haze,mist)),alpha);
+    const float4 sea=cloudSea(c.eyeTime.xyz,-v,dist,c.eyeTime.w);
+    const float3 clear=mix(lit,haze,mist);
+    return float4(saturate(mix(clear,sea.rgb,sea.a)),alpha);
 }

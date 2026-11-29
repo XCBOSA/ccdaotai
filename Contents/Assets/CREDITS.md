@@ -45,6 +45,13 @@ biome weights and derived DEM heights; `aotai-wide.lwg` contains the
 modified DEM. Both use the same local datum. The latter is a 32-m sampling
 grid; the former's 2-m reconstruction is not a 2-m survey.
 
+`aotai-branches.lwb` contains the ODbL-derived South trail and the two
+mapped waterways, with simulated walking lines and terrain derived from
+the same Copernicus source. The North walking line, rope points, ford
+locations, cascades and cave are gameplay interpretation, not mapped
+safety infrastructure. See [archive sources and versions](aotai-branches-provenance.json)
+and [the 2800 design and checks](../../Docs/2800-branches.md).
+
 ## Art
 
 Trees, rocks, lighting, water, and sky use procedural geometry and shaders.

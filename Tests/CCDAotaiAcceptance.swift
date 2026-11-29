@@ -2,6 +2,16 @@ import XCTest
 import UIKit
 
 final class CCDAotaiAcceptance: XCTestCase {
+    func testMapNavigation() throws {try exerciseTrail(onlyVegetation:false,mapNavigation:true)}
+    func testBranchScenery() throws {try exerciseTrail(onlyVegetation:false,branchScenery:true)}
+    func testBranchCadence() throws {try exerciseTrail(onlyVegetation:false,branchCadence:true)}
+    func testBranchVisualReview() throws {
+        try exerciseTrail(onlyVegetation:false,branchScenery:true,visualReview:true)
+    }
+    func testBranchWaterAndCave() throws {
+        try exerciseTrail(onlyVegetation:false,branchScenery:true,visualReview:true,waterAndCave:true)
+    }
+    func testCloudDeck() throws {try exerciseTrail(onlyVegetation:false,stations:["鳌山","梁3"],stationSettle:15)}
     func testActualTrail() throws {try exerciseTrail(onlyVegetation:false)}
     func testDenseForestAndCamp() throws {try exerciseTrail(onlyVegetation:true)}
     func testDayehaiPreview() throws {try exerciseTrail(onlyVegetation:false,dayehai:true)}
@@ -61,7 +71,8 @@ final class CCDAotaiAcceptance: XCTestCase {
     private func exerciseTrail(onlyVegetation:Bool,dayehai:Bool=false,photos:Bool=false,lakeOnly:Bool=false,
                                autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9,
                                walkArchivedLedges:Bool=false,checkWalkingAltitude:Bool=false,
-                               warmWalking:Bool=false) throws {
+                               warmWalking:Bool=false,mapNavigation:Bool=false,branchScenery:Bool=false,
+                               visualReview:Bool=false,waterAndCave:Bool=false,branchCadence:Bool=false) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -126,6 +137,114 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         XCTAssertTrue(containing("海拔 18").exists || containing("海拔 19").exists)
         shot("01-trailhead")
+        if branchCadence {
+            let courses=[("白云峡 · 涉水","白云峡"),("海塘河 · 观瀑处","核桃坪")]
+            for (index,course) in courses.enumerated() {
+                debug("Debug");debug("地图瞬移");debug("2800 支线");debug(course.0);debug("确认瞬移")
+                let status=containing(course.1)
+                XCTAssertTrue(status.waitForExistence(timeout:25))
+                RunLoop.current.run(until:Date().addingTimeInterval(15))
+                shot("cadence-\(index)-before")
+                let before=status.label
+                debug("沿路前行")
+                print("AOTAI_CAPTURE_WALK \(index) \(Date().timeIntervalSince1970)")
+                // Record an uninterrupted in-motion segment independently
+                // of the UI automation used to exercise camera input below.
+                RunLoop.current.run(until:Date().addingTimeInterval(14))
+                print("AOTAI_CAPTURE_TURN \(index) \(Date().timeIntervalSince1970)")
+                let look=surface.coordinate(withNormalizedOffset:CGVector(dx:0.73,dy:0.48))
+                for n in 0..<4 {
+                    look.press(forDuration:0.06,thenDragTo:look.withOffset(CGVector(dx:n%2==0 ? -35:35,dy:0)),
+                               withVelocity:.fast,thenHoldForDuration:0.1)
+                    RunLoop.current.run(until:Date().addingTimeInterval(4))
+                }
+                print("AOTAI_CAPTURE_DONE \(index) \(Date().timeIntervalSince1970)")
+                XCTAssertNotEqual(status.label,before,"1× walking did not change the position")
+                shot("cadence-\(index)-walking")
+                debug("暂停前行")
+            }
+            let log=terminal()
+            XCTAssertTrue(log.contains("AOTAI frame profile branch=1"))
+            XCTAssertTrue(log.contains("AOTAI frame profile branch=2"))
+            XCTAssertFalse(log.contains("LONGWANG frame:"))
+            return
+        }
+        if branchScenery {
+            let stops=["白云峡 · 观瀑处","海塘河 · 观瀑处","白云峡 · 绳索断崖",
+                       "白云峡 · 涉水","核桃坪 · 林场岩洞"]
+            for (i,stop) in stops.enumerated() {
+                if waterAndCave&&i==2||waterAndCave&&i==3{continue}
+                debug("Debug");debug("地图瞬移");debug("2800 支线");debug(stop)
+                shot("branch-0\(i+1)-map")
+                XCTAssertTrue(containing("已选中落点").waitForExistence(timeout:8))
+                debug("确认瞬移")
+                let tag=[0,2,3].contains(i) ? "白云峡" : "核桃坪"
+                XCTAssertTrue(containing(tag).waitForExistence(timeout:20))
+                if visualReview {
+                    RunLoop.current.run(until:Date().addingTimeInterval(9))
+                    shot("review-0\(i+1)-scenery")
+                }else if i<2 {
+                    // Use the ordinary camera and walking interaction, then
+                    // take a real screenshot when detail has streamed in.
+                    RunLoop.current.run(until:Date().addingTimeInterval(15))
+                    shot("branch-0\(i+1)-scenery")
+                    debug("沿路前行")
+                    let prior=containing(tag).label
+                    let motion=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+                        let node=containing(tag);return node.exists && node.label != prior
+                    },object:nil)
+                    XCTAssertEqual(XCTWaiter.wait(for:[motion],timeout:23),.completed)
+                    debug("暂停前行")
+                    shot("branch-0\(i+1)-walking")
+                }else if i==2 {
+                    tap(app.buttons["使用绳索"].firstMatch,15)
+                    RunLoop.current.run(until:Date().addingTimeInterval(10))
+                    shot("branch-03-rope-traverse")
+                    XCTAssertTrue(app.buttons["沿路前行"].firstMatch.waitForExistence(timeout:70))
+                }else {
+                    RunLoop.current.run(until:Date().addingTimeInterval(12))
+                    shot("branch-0\(i+1)-scenery")
+                }
+            }
+            if waterAndCave{return}
+            debug("Debug");debug("地图瞬移");debug("景点目录");debug("鳌山");debug("确认瞬移")
+            RunLoop.current.run(until:Date().addingTimeInterval(15))
+            shot("branch-06-cloud-sea-aoshan")
+            if !visualReview {XCTAssertTrue(terminal().contains("AOTAI rope 1 complete"))}
+            return
+        }
+        if mapNavigation {
+            tap(app.buttons["小地图 · 北向上"].firstMatch)
+            XCTAssertTrue(containing("轻点设标点").waitForExistence(timeout: 10))
+            shot("map-01-entire-trail")
+            debug("景点目录")
+            debug("松树林营地")
+            XCTAssertTrue(containing("松树林营地 ·").waitForExistence(timeout:12))
+            shot("map-02-landmark-route")
+            debug("定位")
+            debug("放大")
+            debug("缩小")
+            shot("map-03-zoomed")
+            // The SwiftUI composite does not consistently expose its
+            // accessibility label on CCD 6.0. Tap the visible board itself.
+            let map=any("区域地图画布")
+            let board=map.exists ? map : surface
+            // A point on the visible forest tread beyond the initial
+            // crossing: not one of the nearest built-in landmark pins.
+            board.coordinate(withNormalizedOffset: CGVector(dx:0.502,dy:0.71)).tap()
+            let custom=NSPredicate(format:"label CONTAINS %@ OR label CONTAINS %@","自定义标点","标点离步道")
+            XCTAssertTrue(app.staticTexts.matching(custom).firstMatch.waitForExistence(timeout:12))
+            shot("map-04-custom-pin")
+            board.coordinate(withNormalizedOffset: CGVector(dx:0.45,dy:0.5))
+                .press(forDuration: 0.1,thenDragTo:board.coordinate(withNormalizedOffset: CGVector(dx:0.57,dy:0.48)))
+            shot("map-05-panned")
+            debug("关闭地图")
+            shot("map-06-guidance")
+            tap(app.buttons["小地图 · 北向上"].firstMatch);debug("清除标点")
+            XCTAssertTrue(containing("轻点设标点").waitForExistence(timeout:12))
+            XCTAssertTrue(terminal().contains("AOTAI navigation selected custom valid=1 exact=1 legs=1"))
+            return
+        }
         if checkWalkingAltitude {
             let initial=containing("海拔 ").label
             debug("沿路前行")

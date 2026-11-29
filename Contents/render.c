@@ -14,13 +14,18 @@ enum { MATERIAL_SIDE=1024, HIKER_POSE_WIDTH=1024, HIKER_POSE_HEIGHT=2048,
        PLANT_POOL=140, PLANT_DRAW_CHUNK=72000, BASE_REGIONS=100, DETAIL_REGIONS=9, REGION_STRIPS=8,
        SITE_SLOTS=48 };
 typedef struct {SDL_GPUBuffer *vertex,*index;Span shape;int x,z,lod,ready,preview;} RenderTile;
+typedef struct {SDL_GPUBuffer *vertex,*index;Span span;} RegionStrip;
 typedef struct {
     SDL_GPUBuffer *vertex,*index;
     Span span[REGION_STRIPS];
-    unsigned count;
+    Span full;
+    RegionStrip detail[REGION_STRIPS];
+    unsigned ready_strips;
     int x,z,ready;
 } Region;
 typedef struct {SDL_GPUBuffer *vertex,*index;Span span;int ready;unsigned part;} SiteGPU;
+typedef enum { BUILD_NONE, BUILD_BASE, BUILD_DETAIL, BUILD_PLANTS } BuildKind;
+typedef struct { BuildKind kind; int x,z,tier,slot,preview,ok; } StreamBuild;
 static SDL_Window *window;
 static SDL_GPUDevice *gpu;
 static SDL_GPUGraphicsPipeline *pipeline,*water_pipeline,*hiker_pipeline;
@@ -40,15 +45,21 @@ static SiteGPU sites[SITE_SLOTS];
 static Mesh site_staging;
 static uint8_t unusable_site[SITE_PART_LIMIT];
 static float site_wait_x=INFINITY,site_wait_z=INFINITY;
-static int pending_x,pending_z,pending_strip;
 static float region_wait_x=INFINITY,region_wait_z=INFINITY;
 static unsigned planted_lods;
 static float plant_wait_x=INFINITY,plant_wait_z=INFINITY,plant_wait_yaw;
 static Uint64 next_plant_work;
+static unsigned stream_round,stream_preference,region_preference;
+static SDL_Thread *mesh_thread;
+static SDL_Semaphore *mesh_start,*mesh_done;
+static StreamBuild mesh_job;
+static Uint64 profile_opened,profile_ns[5],profile_max[5];
+static unsigned profile_frames,profile_draws,frame_draws;
 static const Valley *live_world;
 static unsigned near_count,route_count,hiker_count,hiker_vertices,hiker_frames,depth_w,depth_h,stream_failures;
 static int initialized,surface_w,surface_h;
 static char diagnostic[360];
+static const float far_clip=3800.f;
 
 static SDL_GPUShader *shader(const char *code,size_t n,const char *entry,SDL_GPUShaderStage stage,unsigned uniforms,unsigned samplers) {
     SDL_GPUShaderCreateInfo info={0};
@@ -295,6 +306,10 @@ static void release_tile(RenderTile *tile) {
 static void release_region(Region *region) {
     if(region->vertex)SDL_ReleaseGPUBuffer(gpu,region->vertex);
     if(region->index)SDL_ReleaseGPUBuffer(gpu,region->index);
+    for(unsigned i=0;i<REGION_STRIPS;i++){
+        if(region->detail[i].vertex)SDL_ReleaseGPUBuffer(gpu,region->detail[i].vertex);
+        if(region->detail[i].index)SDL_ReleaseGPUBuffer(gpu,region->detail[i].index);
+    }
     *region=(Region){0};
 }
 static float region_distance(int tx,int tz,float x,float z) {
@@ -309,7 +324,66 @@ static int region_index(const Region *pool,unsigned count,int x,int z) {
 static void reset_staging(Mesh *m) {
     m->used=m->index_count=m->far_count=0;m->failed=0;
 }
-static void publish_region(Region *pool,unsigned capacity,Mesh *m,int x,int z,int detail,const Walker *w) {
+static int validate_plant_spans(const Mesh *m) {
+    for(unsigned off=0;off<m->props.count;off+=PLANT_DRAW_CHUNK){
+        Span chunk=m->props;
+        chunk.first+=off;chunk.count=m->props.count-off;
+        if(chunk.count>PLANT_DRAW_CHUNK)chunk.count=PLANT_DRAW_CHUNK;
+        if(!wire_fits(m,chunk))return 0;
+    }
+    return 1;
+}
+static int build_stream_mesh(StreamBuild job) {
+    switch(job.kind) {
+        case BUILD_BASE:
+            reset_staging(&base_staging);
+            return mesh_region(&base_staging,live_world,job.x,job.z,0)&&
+                (!base_staging.far.count||wire_fits(&base_staging,base_staging.far));
+        case BUILD_DETAIL:{
+            reset_staging(&detail_staging);
+            if(!mesh_region_strip(&detail_staging,live_world,job.x,job.z,1,job.tier))return 0;
+            const Span strip=detail_staging.far_tiles[job.tier];
+            return !strip.count||wire_fits(&detail_staging,strip);
+        }
+        case BUILD_PLANTS:
+            reset_staging(&vegetation_staging);
+            return mesh_plants(&vegetation_staging,live_world,job.x,job.z,job.tier)&&
+                validate_plant_spans(&vegetation_staging);
+        default:return 0;
+    }
+}
+static int mesh_worker(void *unused) {
+    (void)unused;
+    for(;;){
+        SDL_WaitSemaphore(mesh_start);
+        if(mesh_job.kind==BUILD_NONE)return 0;
+        mesh_job.ok=build_stream_mesh(mesh_job);
+        SDL_SignalSemaphore(mesh_done);
+    }
+}
+static void start_mesh_worker(void) {
+    mesh_start=SDL_CreateSemaphore(0);mesh_done=SDL_CreateSemaphore(0);
+    if(mesh_start&&mesh_done)mesh_thread=SDL_CreateThread(mesh_worker,"Aotai mesh",NULL);
+    printf("AOTAI mesh streaming: %s\n",mesh_thread?"background worker":"cooperative fallback");fflush(stdout);
+}
+static void stop_mesh_worker(void) {
+    if(mesh_thread){
+        if(mesh_job.kind!=BUILD_NONE)SDL_WaitSemaphore(mesh_done);
+        mesh_job=(StreamBuild){.kind=BUILD_NONE};SDL_SignalSemaphore(mesh_start);
+        SDL_WaitThread(mesh_thread,NULL);mesh_thread=NULL;
+    }
+    if(mesh_start)SDL_DestroySemaphore(mesh_start);
+    if(mesh_done)SDL_DestroySemaphore(mesh_done);
+    mesh_start=mesh_done=NULL;
+}
+// Only the renderer touches SDL GPU objects, the resident pools and the
+// walker. A single slot exclusively owns the CPU staging arrays until
+// signalled back; never wait for it on a display or input callback.
+static void request_mesh(StreamBuild job) {
+    mesh_job=job;
+    SDL_SignalSemaphore(mesh_start);
+}
+static unsigned choose_region_slot(const Region *pool,unsigned capacity,const Walker *w) {
     unsigned index=capacity;
     float farthest=-1.f;
     for(unsigned i=0;i<capacity;i++){
@@ -317,20 +391,46 @@ static void publish_region(Region *pool,unsigned capacity,Mesh *m,int x,int z,in
         const float d=region_distance(pool[i].x,pool[i].z,w->foot.x,w->foot.z);
         if(d>farthest){index=i;farthest=d;}
     }
-    if(index==capacity)return;
-    Region fresh={.count=detail?m->far_count:1,.x=x,.z=z,.ready=1};
-    if(detail)memcpy(fresh.span,m->far_tiles,fresh.count*sizeof *fresh.span);
-    else fresh.span[0]=m->far;
+    return index;
+}
+static void publish_base(int x,int z,const Walker *w) {
+    const unsigned index=choose_region_slot(base_regions,BASE_REGIONS,w);
+    if(index==BASE_REGIONS)return;
+    Mesh *m=&base_staging;
+    Region fresh={.full=m->far,.x=x,.z=z,.ready=1};
+    memcpy(fresh.span,m->far_tiles,sizeof fresh.span);
     int ok=1;
-    for(unsigned i=0;ok&&i<fresh.count;i++)ok=!fresh.span[i].count||wire_fits(m,fresh.span[i]);
-    if(ok&&m->index_count)ok=upload_data(&fresh.vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
+    if(m->index_count)ok=upload_data(&fresh.vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
         upload_data(&fresh.index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t));
     if(!ok){
         release_region(&fresh);
         if(stream_failures++==0)fprintf(stderr,"AOTAI terrain upload failed (%d,%d): %s\n",x,z,SDL_GetError());
         return;
     }
-    release_region(&pool[index]);pool[index]=fresh;
+    release_region(&base_regions[index]);base_regions[index]=fresh;
+}
+static void publish_detail(int x,int z,int strip,const Walker *w) {
+    const int existing=region_index(detail_regions,DETAIL_REGIONS,x,z);
+    const unsigned index=existing<0?choose_region_slot(detail_regions,DETAIL_REGIONS,w):(unsigned)existing;
+    if(index==DETAIL_REGIONS)return;
+    Region *r=&detail_regions[index];
+    const unsigned bit=1u<<strip;
+    if(existing>=0&&(r->ready_strips&bit))return;
+    Mesh *m=&detail_staging;
+    RegionStrip fresh={.span=m->far_tiles[strip]};
+    if(m->index_count&&(!upload_data(&fresh.vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))||
+       !upload_data(&fresh.index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t)))){
+        if(fresh.vertex)SDL_ReleaseGPUBuffer(gpu,fresh.vertex);
+        if(fresh.index)SDL_ReleaseGPUBuffer(gpu,fresh.index);
+        if(stream_failures++==0)fprintf(stderr,"AOTAI detailed terrain upload failed (%d,%d,%d): %s\n",x,z,strip,SDL_GetError());
+        return;
+    }
+    if(existing<0){release_region(r);r->x=x;r->z=z;r->ready=1;}
+    r->detail[strip]=fresh;r->ready_strips|=bit;
+}
+static unsigned built_strips(int x,int z) {
+    const int index=region_index(detail_regions,DETAIL_REGIONS,x,z);
+    return index<0?0:detail_regions[index].ready_strips;
 }
 static int region_wanted(const Walker *w,int detail,int *nextx,int *nextz) {
     const Height *f=&live_world->far;
@@ -346,7 +446,8 @@ static int region_wanted(const Walker *w,int detail,int *nextx,int *nextz) {
             continue;
         const float d=region_distance(x,z,w->foot.x,w->foot.z);
         if(d>radius*radius||(detail&&!valley_has_upper_region(live_world,x,z)))continue;
-        if(region_index(pool,count,x,z)>=0)continue;
+        const int index=region_index(pool,count,x,z);
+        if(index>=0&&(!detail||pool[index].ready_strips==(1u<<REGION_STRIPS)-1u))continue;
         const float px=x*1024.f+512-w->foot.x,pz=z*1024.f+512-w->foot.z;
         const float defer=(px*frontx+pz*frontz)<-360.f?(detail?10000.f:500000.f):0.f;
         const float priority=d+defer+.05f*(px*px+pz*pz);
@@ -356,24 +457,31 @@ static int region_wanted(const Walker *w,int detail,int *nextx,int *nextz) {
 }
 static void stream_regions(const Walker *w) {
     if(hypotf(w->foot.x-region_wait_x,w->foot.z-region_wait_z)<35.f)return;
-    int x=0,z=0;
-    int remaining=region_wanted(w,0,&x,&z);
-    if(remaining){
-        reset_staging(&base_staging);
-        if(mesh_region(&base_staging,live_world,x,z,0))
-            publish_region(base_regions,BASE_REGIONS,&base_staging,x,z,0,w);
+    int x=0,z=0,dx=0,dz=0;
+    const int remaining=region_wanted(w,0,&x,&z);
+    const int rx=(int)floorf(w->foot.x/1024.f),rz=(int)floorf(w->foot.z/1024.f);
+    const int current=(int)clampf(floorf((w->foot.z-rz*1024.f)/128.f),0,REGION_STRIPS-1);
+    const int urgent=valley_has_upper_region(live_world,rx,rz)&&
+        !(built_strips(rx,rz)&(1u<<current));
+    const int wants_detail=urgent||region_wanted(w,1,&dx,&dz);
+    if(urgent){dx=rx;dz=rz;}
+    if(remaining&&!urgent&&(!wants_detail||(region_preference++&1u)==0)){
+        StreamBuild job={.kind=BUILD_BASE,.x=x,.z=z};
+        if(mesh_thread){request_mesh(job);return;}
+        if(build_stream_mesh(job))publish_base(x,z,w);
+        return;
     }
-    if(pending_strip&&region_distance(pending_x,pending_z,w->foot.x,w->foot.z)>490.f*490.f)
-        pending_strip=0;
-    if(!pending_strip&&region_wanted(w,1,&x,&z)){
-        pending_x=x;pending_z=z;reset_staging(&detail_staging);pending_strip=1;
-    }
-    if(pending_strip){
-        if(!mesh_region_strip(&detail_staging,live_world,pending_x,pending_z,1,pending_strip-1))pending_strip=0;
-        else if(++pending_strip>REGION_STRIPS){
-            publish_region(detail_regions,DETAIL_REGIONS,&detail_staging,pending_x,pending_z,1,w);
-            pending_strip=0;
+    if(wants_detail){
+        unsigned mask=built_strips(dx,dz);
+        float nearest=INFINITY;int strip=-1;
+        for(int i=0;i<REGION_STRIPS;i++)if(!(mask&(1u<<i))){
+            const float distance=fabsf(dz*1024.f+i*128.f+64.f-w->foot.z);
+            if(distance<nearest){nearest=distance;strip=i;}
         }
+        if(strip<0)return;
+        StreamBuild job={.kind=BUILD_DETAIL,.x=dx,.z=dz,.tier=strip};
+        if(mesh_thread){request_mesh(job);return;}
+        if(build_stream_mesh(job))publish_detail(dx,dz,strip,w);
     }else if(!remaining){
         region_wait_x=w->foot.x;region_wait_z=w->foot.z;
     }
@@ -428,17 +536,10 @@ static void stream_sites(const Walker *w) {
         if(stream_failures++<3)fprintf(stderr,"AOTAI site batch %u unavailable: %s\n",part,SDL_GetError());
     }
 }
-static int start_tile(RenderTile *slot,int x,int z,int lod) {
+static int upload_tile(RenderTile *slot,int x,int z,int lod) {
     Mesh *m=&vegetation_staging;
-    m->failed=0;m->used=m->index_count=0;
-    int ok=mesh_plants(m,live_world,x,z,lod);
-    for(unsigned off=0;ok&&off<m->props.count;off+=PLANT_DRAW_CHUNK){
-        Span chunk=m->props;
-        chunk.first+=off;chunk.count=m->props.count-off;
-        if(chunk.count>PLANT_DRAW_CHUNK)chunk.count=PLANT_DRAW_CHUNK;
-        ok=wire_fits(m,chunk);
-    }
-    if(ok&&m->props.count)ok=
+    int ok=1;
+    if(m->props.count)ok=
         upload_data(&slot->vertex,SDL_GPU_BUFFERUSAGE_VERTEX,m->vertices,m->used*sizeof(Vertex))&&
         upload_data(&slot->index,SDL_GPU_BUFFERUSAGE_INDEX,m->indices,m->index_count*sizeof(uint32_t));
     if(ok){slot->x=x;slot->z=z;slot->lod=lod;slot->ready=1;slot->shape=m->props;}
@@ -459,6 +560,19 @@ static int plant_detail(float d2,int current) {
         while(current>0&&d2<(edge[current-1]-8)*(edge[current-1]-8))current--;
     }
     return current;
+}
+static void finish_plants(StreamBuild job) {
+    RenderTile fresh={0};
+    if(job.ok&&upload_tile(&fresh,job.x,job.z,job.tier)) {
+        fresh.preview=job.preview;
+        release_tile(&plants[job.slot]);plants[job.slot]=fresh;
+        if(!(planted_lods&(1u<<job.tier))){
+            planted_lods|=1u<<job.tier;
+            printf("LONGWANG vegetation LOD%d ready\n",job.tier);fflush(stdout);
+        }
+    } else if(stream_failures++==0) {
+        fprintf(stderr,"LONGWANG vegetation tile unavailable: %s\n",SDL_GetError());fflush(stderr);
+    }
 }
 static void stream_plants(const Walker *w) {
     if(!live_world||(hypotf(w->foot.x-plant_wait_x,w->foot.z-plant_wait_z)<3.f&&
@@ -506,21 +620,23 @@ static void stream_plants(const Walker *w) {
         }
     }
     if(slot==PLANT_POOL){plant_wait_x=w->foot.x;plant_wait_z=w->foot.z;plant_wait_yaw=w->yaw;return;}
-    RenderTile fresh={0};
-    if(start_tile(&fresh,tx,tz,new_lod)) {
-        fresh.preview=preview;
-        release_tile(&plants[slot]);plants[slot]=fresh;
-        if(!(planted_lods&(1u<<new_lod))){
-            planted_lods|=1u<<new_lod;
-            printf("LONGWANG vegetation LOD%d ready\n",new_lod);fflush(stdout);
-        }
-    } else if(stream_failures++==0) {
-        fprintf(stderr,"LONGWANG vegetation tile unavailable: %s\n",SDL_GetError());fflush(stderr);
-    }
+    StreamBuild job={.kind=BUILD_PLANTS,.x=tx,.z=tz,.tier=new_lod,.slot=(int)slot,.preview=preview};
+    if(mesh_thread){request_mesh(job);return;}
+    job.ok=build_stream_mesh(job);finish_plants(job);
     const Uint64 elapsed=SDL_GetTicksNS()-begin;
     // Leave actual render/input ticks between expensive loads rather than
     // making every upcoming CCDUI callback assemble a full-quality tile.
     next_plant_work=SDL_GetTicksNS()+(elapsed>36000000u?38000000u:0u);
+}
+static void collect_mesh_job(const Walker *w) {
+    if(mesh_job.kind==BUILD_NONE||!SDL_TryWaitSemaphore(mesh_done))return;
+    const StreamBuild job=mesh_job;mesh_job=(StreamBuild){.kind=BUILD_NONE};
+    if(job.kind==BUILD_BASE&&job.ok&&region_distance(job.x,job.z,w->foot.x,w->foot.z)<4410.f*4410.f)
+        publish_base(job.x,job.z,w);
+    if(job.kind==BUILD_DETAIL&&job.ok&&region_distance(job.x,job.z,w->foot.x,w->foot.z)<490.f*490.f)
+        publish_detail(job.x,job.z,job.tier,w);
+    if(job.kind==BUILD_PLANTS&&tile_distance(job.x,job.z,w->foot.x,w->foot.z)<228.f*228.f)
+        finish_plants(job);
 }
 int video_open(int width,int height,const Valley *world) {
     if(window)return 1;
@@ -541,6 +657,7 @@ int video_open(int width,int height,const Valley *world) {
     stage="植被图集";
     if(!mesh_load_plant_library("Assets/plants.lwp")){SDL_SetError("植被模型无法读取");goto error;}
     live_world=world;
+    start_mesh_worker();
     surface_w=width;surface_h=height;
     return 1;
 error:
@@ -548,6 +665,7 @@ error:
     video_close();return 0;
 }
 void video_close(void) {
+    stop_mesh_worker();
     for(unsigned i=0;i<PLANT_POOL;i++)release_tile(&plants[i]);
     for(unsigned i=0;i<BASE_REGIONS;i++)release_region(&base_regions[i]);
     for(unsigned i=0;i<DETAIL_REGIONS;i++)release_region(&detail_regions[i]);
@@ -585,10 +703,12 @@ void video_close(void) {
     hiker_albedo=hiker_poses=NULL;hiker_pipeline=NULL;
     planted_lods=0;plant_wait_x=plant_wait_z=INFINITY;plant_wait_yaw=0;next_plant_work=0;
     route_count=hiker_count=hiker_vertices=hiker_frames=stream_failures=0;
-    pending_strip=0;region_wait_x=region_wait_z=INFINITY;
+    region_wait_x=region_wait_z=INFINITY;
     site_wait_x=site_wait_z=INFINITY;memset(unusable_site,0,sizeof unusable_site);
     reflection_atlas=NULL;
     surface_w=surface_h=0;
+    stream_round=stream_preference=region_preference=profile_frames=profile_draws=frame_draws=0;profile_opened=0;
+    memset(profile_ns,0,sizeof profile_ns);memset(profile_max,0,sizeof profile_max);
 }
 const char *video_error(void) { return diagnostic; }
 unsigned video_width(void) { return depth_w; }
@@ -650,7 +770,7 @@ static Camera camera(const Walker *p,float aspect,float time) {
         }
     }
     const float view[16]={r.x,u.x,-f.x,0,r.y,u.y,-f.y,0,r.z,u.z,-f.z,0,-dot(r,eye),-dot(u,eye),dot(f,eye),1};
-    const float close=.065f,far_clip=3800.f;
+    const float close=.065f;
     const float zy=fminf(1.48f,aspect*1.45f),zx=zy/aspect;
     const float proj[16]={zx,0,0,0,0,zy,0,0,0,0,far_clip/(close-far_clip),-1,0,0,close*far_clip/(close-far_clip),0};
     Camera c={0};
@@ -663,23 +783,27 @@ static Camera camera(const Walker *p,float aspect,float time) {
     return c;
 }
 static void draw(SDL_GPURenderPass *pass,Span s) {
-    if(s.count)SDL_DrawGPUIndexedPrimitives(pass,s.count,1,s.first,0,0);
+    if(s.count){frame_draws++;SDL_DrawGPUIndexedPrimitives(pass,s.count,1,s.first,0,0);}
 }
 static Vec xyz(const float v[4]) {return vec(v[0],v[1],v[2]);}
-static int outside(Vec normal, Vec center, Vec extent) {
+static int outside(Vec normal, Vec center, Vec extent,float edge) {
     const float radius=fabsf(normal.x)*extent.x+fabsf(normal.y)*extent.y+fabsf(normal.z)*extent.z;
-    return dot(normal,center)>radius+3.f;
+    return dot(normal,center)>radius+edge;
 }
-typedef struct {Vec eye,planes[5];} Frustum;
+typedef struct {Vec eye,far_normal,planes[5];} Frustum;
 static Frustum make_frustum(const Camera *camera) {
     const Vec r=xyz(camera->right),u=xyz(camera->up),f=xyz(camera->forward);
     const float x=camera->right[3],y=camera->up[3];
-    return (Frustum){xyz(camera->eye),{plus(r,f,-x),plus(vec(-r.x,-r.y,-r.z),f,-x),
+    return (Frustum){xyz(camera->eye),f,{plus(r,f,-x),plus(vec(-r.x,-r.y,-r.z),f,-x),
         plus(u,f,-y),plus(vec(-u.x,-u.y,-u.z),f,-y),vec(-f.x,-f.y,-f.z)}};
 }
 static int sees_tile(const Frustum *clip,Span s) {
     const Vec center=plus(s.center,clip->eye,-1);
-    for(unsigned i=0;i<5;i++)if(outside(clip->planes[i],center,s.half))return 0;
+    // Resident meshes for the other routes may be kilometres beyond the
+    // projection. Reject those first so rotating a branch camera doesn't
+    // serialize meshes that Metal would clip before shading any pixel.
+    if(outside(clip->far_normal,center,s.half,far_clip+3.f))return 0;
+    for(unsigned i=0;i<5;i++)if(outside(clip->planes[i],center,s.half,3.f))return 0;
     return 1;
 }
 static void bind_mesh(SDL_GPURenderPass *pass,SDL_GPUBuffer *vertex,SDL_GPUBuffer *index) {
@@ -715,28 +839,68 @@ static void draw_world(SDL_GPURenderPass *pass,Frustum clip) {
             draw(pass,chunk);
         }
     }
-    for(unsigned p=0;p<2;p++){
-        const Region *pool=p?detail_regions:base_regions;
-        const unsigned count=p?DETAIL_REGIONS:BASE_REGIONS;
-        for(unsigned i=0;i<count;i++){
-            const Region *r=&pool[i];
-            if(!r->ready||!r->index||region_distance(r->x,r->z,clip.eye.x,clip.eye.z)>4400.f*4400.f||
-               (!p&&region_index(detail_regions,DETAIL_REGIONS,r->x,r->z)>=0))continue;
-            int bound=0;
-            for(unsigned j=0;j<r->count;j++)if(r->span[j].count&&sees_tile(&clip,r->span[j])){
-                if(!bound){bind_mesh(pass,r->vertex,r->index);bound=1;}
-                draw(pass,r->span[j]);
-            }
+    for(unsigned i=0;i<BASE_REGIONS;i++){
+        const Region *r=&base_regions[i];
+        if(!r->ready||!r->index||!sees_tile(&clip,r->full))continue;
+        const unsigned fine=built_strips(r->x,r->z);
+        if(!fine){bind_mesh(pass,r->vertex,r->index);draw(pass,r->full);continue;}
+        int bound=0;
+        for(unsigned j=0;j<REGION_STRIPS;j++)if(!(fine&(1u<<j))&&r->span[j].count&&sees_tile(&clip,r->span[j])){
+            if(!bound){bind_mesh(pass,r->vertex,r->index);bound=1;}
+            draw(pass,r->span[j]);
+        }
+    }
+    for(unsigned i=0;i<DETAIL_REGIONS;i++){
+        const Region *r=&detail_regions[i];
+        if(!r->ready)continue;
+        for(unsigned j=0;j<REGION_STRIPS;j++){
+            const RegionStrip *strip=&r->detail[j];
+            if(!strip->index||!sees_tile(&clip,strip->span))continue;
+            bind_mesh(pass,strip->vertex,strip->index);draw(pass,strip->span);
         }
     }
     bind_mesh(pass,buffer,index_buffer);
     draw(pass,sky);
 }
+static void profile_submit(const Walker *w,const Uint64 phase[5],Uint64 end){
+    if(!profile_opened)profile_opened=end;
+    profile_frames++;profile_draws+=frame_draws;
+    for(unsigned i=0;i<5;i++){
+        const Uint64 value=(i==4?end:phase[i+1])-phase[i];
+        profile_ns[i]+=value;profile_max[i]=profile_max[i]>value?profile_max[i]:value;
+    }
+    if(end-profile_opened<2900000000u&&profile_frames<150)return;
+    if(profile_frames){
+        const double mean=1.e-6/profile_frames;
+        printf("AOTAI frame profile branch=%u frames=%u steps terrain/site/plant/encode/submit ms=%.1f/%.1f/%.1f/%.1f/%.1f peak=%.1f/%.1f/%.1f/%.1f/%.1f draws=%.0f\n",
+               w->branch,profile_frames,profile_ns[0]*mean,profile_ns[1]*mean,profile_ns[2]*mean,
+               profile_ns[3]*mean,profile_ns[4]*mean,profile_max[0]*1.e-6,profile_max[1]*1.e-6,
+               profile_max[2]*1.e-6,profile_max[3]*1.e-6,profile_max[4]*1.e-6,profile_draws/(double)profile_frames);
+        fflush(stdout);
+    }
+    profile_opened=end;profile_frames=profile_draws=0;
+    memset(profile_ns,0,sizeof profile_ns);memset(profile_max,0,sizeof profile_max);
+}
 int video_draw(const Walker *w,float clock) {
     if(!window)return -1;
-    stream_regions(w);
-    stream_sites(w);
-    stream_plants(w);
+    Uint64 phase[5];
+    frame_draws=0;stream_round++;
+    phase[0]=SDL_GetTicksNS();
+    // Never build and upload the three independent queues in the same
+    // frame. Rotate first access so detailed foliage and visible sites
+    // can't starve during terrain streaming.
+    if(mesh_job.kind==BUILD_BASE||mesh_job.kind==BUILD_DETAIL)collect_mesh_job(w);
+    if(mesh_thread&&mesh_job.kind==BUILD_NONE&&!(stream_preference&1u)){
+        stream_regions(w);stream_preference++;
+    }else if(!mesh_thread&&stream_round%3==0)stream_regions(w);
+    phase[1]=SDL_GetTicksNS();
+    if(stream_round%3==1)stream_sites(w);
+    phase[2]=SDL_GetTicksNS();
+    if(mesh_job.kind==BUILD_PLANTS)collect_mesh_job(w);
+    if(mesh_thread&&mesh_job.kind==BUILD_NONE&&(stream_preference&1u)){
+        stream_plants(w);stream_preference++;
+    }else if(!mesh_thread&&stream_round%3==2)stream_plants(w);
+    phase[3]=SDL_GetTicksNS();
     SDL_GPUCommandBuffer *cmd=SDL_AcquireGPUCommandBuffer(gpu);
     if(!cmd)return -1;
     Uint32 x=0,y=0;SDL_GPUTexture *target=NULL;
@@ -786,5 +950,8 @@ int video_draw(const Walker *w,float clock) {
         bind_mesh(pass,s->vertex,s->index);draw(pass,s->span);
     }
     SDL_EndGPURenderPass(pass);
-    return SDL_SubmitGPUCommandBuffer(cmd)?1:-1;
+    phase[4]=SDL_GetTicksNS();
+    const int ok=SDL_SubmitGPUCommandBuffer(cmd);
+    profile_submit(w,phase,SDL_GetTicksNS());
+    return ok?1:-1;
 }

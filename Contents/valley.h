@@ -15,7 +15,8 @@ typedef struct {
 } Height;
 enum { TRAIL_TILE=32, TILE_LIMIT=256, WAYPOINT_LIMIT=30000, CREEK_LIMIT=320,
     EXTENSION_TILE_LIMIT=1000, UPPER_TILE_LIMIT=16000, ROUTE_BIN=32, REGION_SIZE=1024,
-    SITE_PART_LIMIT=512, COLLISION_TILE_LIMIT=16000 };
+    SITE_PART_LIMIT=768, COLLISION_TILE_LIMIT=16000, BRANCH_COUNT=2, BRANCH_POINT_LIMIT=16000,
+    CHANNEL_LIMIT=255, CHANNEL_KNOT_LIMIT=25, FORD_LIMIT=32, ROPE_LIMIT=6 };
 enum { SUN_MAP_W=1024, SUN_MAP_H=2048 };
 #define TRAIL_FIRE_METRE 3694.86f
 #define TRAIL_CAMP_METRE 4086.84f
@@ -26,12 +27,22 @@ enum { SUN_MAP_W=1024, SUN_MAP_H=2048 };
 #define DAYEHAI_CENTER_Z (-6451.f)
 #define DAYEHAI_WATER_Y 1750.f
 typedef struct { int x,z; float mark; int32_t heights[33*33]; } TrailTile;
-typedef struct { int16_t x,z; float mark; uint8_t forest,shrub,grass,talus; int16_t heights[17*17]; } UpperTile;
+typedef struct { int16_t x,z; float mark; uint8_t forest,shrub,grass,talus,branch; int16_t heights[17*17]; } UpperTile;
 typedef struct { int16_t x,z,heights[16*16]; } CollisionTile;
 typedef struct { const char *id,*name; float x,z,mark; } TrailLandmark;
 typedef struct { Vec origin; float radius; unsigned vertices,indices,offset,water; } SitePart;
 typedef struct { float x,z,dx,dz,inverse_length_squared; } TrailSegment;
 typedef struct { float x0,z0,x1,z1; } TrailBounds;
+typedef struct {
+    Waypoint *points;
+    TrailBounds *boxes;
+    TrailBounds extent;
+    unsigned count,viewpoint;
+    Vec cascade_top,cascade_bottom;
+} ValleyBranch;
+typedef struct { Waypoint points[CHANNEL_KNOT_LIMIT]; unsigned count; } ValleyChannel;
+typedef struct { unsigned start,end; } RopeEdge;
+typedef struct { Vec mouth,axis; float length,half_width; } ValleyTunnel;
 typedef struct {Vec center,along,side,water;float length,width;} CampSite;
 typedef struct {
     Height near,far;
@@ -43,8 +54,16 @@ typedef struct {
     CollisionTile *collision;
     uint8_t *scree;
     uint8_t upper_regions[64*32];
+    ValleyBranch branches[BRANCH_COUNT];
+    ValleyChannel *channels;
+    unsigned channel_count;
+    unsigned ford_count,rope_count,tunnel_waypoint;
+    unsigned fords[FORD_LIMIT];
+    RopeEdge ropes[ROPE_LIMIT];
+    ValleyTunnel tunnel;
+    float branch_junction;
     SitePart site_parts[SITE_PART_LIMIT];
-    unsigned route_count,intro_count,creek_count,extension_count,upper_count,site_count,collision_count;
+    unsigned route_count,intro_count,creek_count,extension_count,upper_count,site_count,collision_count,branch_site_first,adventure_site_first;
 } Valley;
 typedef struct {
     Vec pos;
@@ -66,9 +85,10 @@ typedef struct {
 } Mesh;
 typedef struct {
     Vec foot,detour;
-    float yaw,pitch,mark,progress,walked,pace,step_phase,heading;
+    float yaw,pitch,mark,progress,walked,pace,step_phase,heading,branch_mark,guide_limit,rope_position;
     unsigned tile_transitions,visit_count,speed,third_person,detour_retry;
-    int tile_x,tile_z,finished,assisted,detouring;
+    int tile_x,tile_z,finished,assisted,detouring,guide_direction,rope_direction,wet;
+    unsigned branch,rope,rope_cooldown;
 } Walker;
 
 float clampf(float v,float lo,float hi);
@@ -89,6 +109,9 @@ int valley_has_upper_region(const Valley *world,int rx,int rz);
 extern const TrailLandmark valley_landmarks[];
 extern const unsigned valley_landmark_count;
 int valley_walkable(const Valley *world,float x,float z);
+int valley_navigation_step(const Valley *world,Vec from,Vec to,float mark);
+int valley_inside_tunnel(const Valley *world,float x,float z);
+Vec valley_rope_point(const Valley *world,unsigned rope,float t);
 int valley_has_detail(const Valley *world,float x,float z);
 int valley_has_lower_detail(const Valley *world,float x,float z);
 void valley_sun_map(const Valley *world,float matrix[16]);
@@ -96,6 +119,10 @@ Waypoint valley_project(const Valley *world,float x,float z,float *distance);
 Waypoint valley_project_near(const Valley *world,float x,float z,float mark,float range,float *distance);
 Waypoint valley_project_world(const Valley *world,float x,float z,float *distance);
 Waypoint valley_at(const Valley *world,float metre);
+Waypoint valley_branch_at(const Valley *world,unsigned branch,float metre);
+Waypoint valley_branch_project(const Valley *world,unsigned branch,float x,float z,float mark,float range,float *distance);
+unsigned valley_nearest_branch(const Valley *world,float x,float z,float *distance,Waypoint *out);
+const char *valley_branch_name(unsigned branch);
 CampSite valley_camp(const Valley *world,int high);
 float valley_camp_shape(CampSite camp,float x,float z);
 int mesh_build(Mesh *mesh,const Valley *world);
@@ -111,8 +138,11 @@ void mesh_free(Mesh *m);
 void walker_reset(Walker *w,const Valley *world);
 int walker_teleport(Walker *w,const Valley *world,float x,float z);
 int walker_restore(Walker *w,const Valley *world,float x,float z,float mark,float progress,int finished);
+int walker_restore_branch(Walker *w,const Valley *world,unsigned branch,float x,float z,float mark,float progress);
 void walker_step(Walker *w,const Valley *world,float forward,float strafe,float dt);
 void walker_tick(Walker *w,const Valley *world,float forward,float strafe);
+int walker_rope_available(const Walker *w,const Valley *world);
+int walker_start_rope(Walker *w,const Valley *world);
 
 // Draw returns 1 for a submitted drawable, 0 if the host is not presenting,
 // and -1 on GPU failure. Submission is not a display-refresh measurement.

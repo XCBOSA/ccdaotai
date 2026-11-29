@@ -1,0 +1,49 @@
+{
+  "dem": "Copernicus GLO-30 from original Aotai map, SHA-256 66f2c207ef2d5004b1cb829967fdf1fc1f7d4966b2b1c5ef49e9c95fe77ce616",
+  "osmWays": {
+    "429805422": 3,
+    "647204059": 3,
+    "405435557": 2,
+    "405435573": 2,
+    "405435566": 1,
+    "1487071639": 1,
+    "405435565": 8,
+    "159641210": 6,
+    "491494612": 2,
+    "491494614": 2,
+    "491494611": 2
+  },
+  "attribution": "© OpenStreetMap contributors, ODbL 1.0",
+  "notes": [
+    "South uses connected mapped ways to the road at 核桃坪; terminal is a village approach.",
+    "North is a game-only tread staged beside the mapped 白云峡 stream on a real DEM.",
+    "Cascade profiles are synthesized from steep river reaches; not surveyed named waterfalls."
+  ],
+  "references": [
+    "https://www.8264.com/youji/2157843.html",
+    "https://www.8264.com/youji/5695120.html",
+    "https://www.8264.com/youji/5734660.html"
+  ],
+  "junction": 29647.646484375,
+  "lengths": [
+    13369.6240234375,
+    20888.53125
+  ],
+  "streamParts": 196,
+  "northernFords": 11,
+  "ropeDrops": [
+    8.64,
+    8.64,
+    8.04
+  ],
+  "southernTunnelMetre": 15000.9453125,
+  "archiveSHA256": {
+    "aotai-branches.lwb": "19c0d84a21fac217fcafb5ecb5e1bc7b454296eb849af9a08bd24864808bca3f",
+    "aotai-wide.lwg": "125ff026062847dff83558010faad04a6dbbf9c579e421ac5fd24901957989ae",
+    "aotai-scree.lwr": "c90a6b44958ab1bb25f5d3ee6ff32bb161e56adccbf8dad3bf59786215e59daa"
+  },
+  "cascadeMetres": [
+    11759.6689453125,
+    13331.0625
+  ]
+}

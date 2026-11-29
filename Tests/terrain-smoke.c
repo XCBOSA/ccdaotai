@@ -174,7 +174,7 @@ int main(void) {
         water_parts+=valley.site_parts[i].water;
         // Large alpine lake surfaces meet the bank by design; all five small
         // spring patches should be fully open rather than shredded by it.
-        if(valley.site_parts[i].water && valley.site_parts[i].origin.x<30000.f) {
+        if(i<valley.branch_site_first&&valley.site_parts[i].water&&valley.site_parts[i].origin.x<30000.f) {
             assert(check_catchment(&site,&valley)>10);
             catchments++;
         }

@@ -8,10 +8,13 @@ A hiking game for C Code Develop. The **51.46 km** main trail goes from the old 
 
 1. 在支持 SDL3 自定义 Metal 着色器的新版 C Code Develop 中，从项目外页导入 Git：`https://github.com/XCBOSA/ccdaotai.git`。
 2. 打开项目，点运行。左下摇杆走动，屏幕右侧拖动改变视角；右下「沿路前行」切换辅助步行，碰摇杆随时接管。横屏更容易看清河谷。
-3. 轻点小地图打开区域地形图，查看路线、等高线和景点。Debug 可切换视角及 **1×–20×** 行走速度；只有「Debug → 地图瞬移」能选择地图落点或景点并确认传送。到达大爷海后仍可自由走动，也可一键回到起点。
+3. 轻点小地图打开地形图：用双指或按钮缩放，放大后拖动平移，轻点全线景点或自定义位置计算路线。蓝线是当前导航，不能安全直达的标点只会导航到附近步道。用「全线」回到总览，用「定位」回到脚下。
 4. 左上里程下方显示脚下地形的实时海拔（米）。正常徒步时自动保存位置、视角和路线进度；同一个项目下次运行从存档处继续。Debug 瞬移或加速不会覆盖正常存档。
+5. 地图的「2800 支线」列出北坡白云峡和南坡核桃坪，和主线一样开放沿线周边约 3 公里。白云峡是困难支线，在断崖边需要点「使用绳索」，涉水时行走减速。核桃坪的林场岩洞可进入，但须原路返回。北坡为基于真实地形的游戏路线，不是实测步道；瀑布、绳索和洞口是景观重建。只有「Debug → 地图瞬移」可瞬移，Debug 也可切换视角与 **1×–20×** 步速。游戏不能用于实地导航。
 
 Import the Git URL into a version of C Code Develop that supports custom SDL3 Metal shaders, open the project and press Run. The left stick moves, dragging on the right looks around, and the lower-right button toggles assisted walking. Tap the minimap to open the terrain map. Debug switches perspective and sets walking speed from 1× to 20×; only its map can teleport to a confirmed point in the playable area. Landscape is recommended.
+
+Zoom with buttons or a pinch, pan once zoomed, and tap a landmark or place a custom pin to route along the trail network. A pin off the safe tread may only receive directions to the nearest accessible trail. The “2800 支线” shortcut shows White Cloud Gorge and Walnut Terrace. The northern tread is fictional; the contours use the same real terrain data as the game. Both waterfall viewpoints are reconstructed, not surveyed locations.
 
 The upper-left HUD shows the ground elevation in metres below the distance readout. Normal hikes automatically save your location, viewpoint and route progress in the project. Debug teleports and accelerated runs leave that checkpoint intact.
 
@@ -21,6 +24,7 @@ The upper-left HUD shows the ground elevation in metres below the distance reado
 - The original woods keep their 1-m ground mesh and baked shade. Beyond Camp 2900, 32 m DEM sectors stream around the walker; nearby sectors replace matching coarse terrain with a 2 m trail mesh. Collision samples the same baked height data independently of GPU residency.
 - Upper-route vegetation uses the original regional ecology and scree masks. Site geometry is packed and uploaded on approach, independently of the core terrain. The trail includes both glacier lakes, the two navigation structures, the Yaowang shrine, and the Dayehai shoreline huts. See the [photo and acceptance ledger](Docs/Dayehai-photo-acceptance.md) for appearance and evidence limits.
 - A terrain-derived panorama provides the two lakes' reflected ridges in the ordinary Metal draw; the shader animates water normals and evaluates sky reflections without submitting a second world pass. The panorama is scenery data, not a screenshot or reference photo.
+- High ridges look down on a drifting, world-space cloud layer. Terrain above it still occludes the clouds, and low routes avoid the thick deck rather than gaining a uniform white overlay.
 - Vegetation streams in 32-m tiles at four levels of detail. Dense broadleaf crowns use overlapping leaf clusters; conifers have staggered sprays. Bent grass blades, fern fronds, and shrubs fill the forest floor without obscuring the tread or streams. The first tier changes around 57 m from a tile's center, followed by transitions around 103 m and 155 m, with separate enter/leave distances to reduce visible switching. Each tile places pre-baked plant shapes rather than rebuilding their branches and leaves during play.
 - On cold loads, visible terrain gets a light vegetation mesh first. The game replaces it with the intended detail level in later frames and avoids streaming distant scenery behind the camera.
 - The old white entrance house, the pair of fallen logs at Yaopeng and Camp 2900's sloping clearing and conifer edge are scenic reconstructions. Camp terrain and spring siting are approximate; see the source notes below.
@@ -37,6 +41,8 @@ clang -std=c11 -O2 -Wall -Wextra -Wpedantic \
 ```
 
 `tools/bake-valley.mjs`, `tools/bake-extension.mjs` and `tools/bake-dayehai.mjs` regenerate the terrain and scenery from the original web project, in that order. Run `tools/bake-aotai-rock.mjs` for the upper granite atlas. To regenerate the hiker, unpack the original GLB's compressed geometry (without changing the rig or animations), then run `blender --background --python tools/bake-hiker-poses.py -- hiker-unpacked.glb Contents/Assets/hiker.lwh`. `Tests/CCDAotaiAcceptance.swift` and `tools/make-test-fixture.mjs` exercise real touch and launch in CCD. The displayed FPS measures SDL drawable submissions, not physical panel refreshes.
+
+After re-baking the mainline, run `tools/bake-branches.py` with the original terrain project and the reviewed OSM extracts. Sources, versions and the changed archive checksums are in [branch provenance](Contents/Assets/aotai-branches-provenance.json). The branch bake extends the coarse terrain southward without resampling existing rows and regenerates the close-ground patches and river channels used exclusively by the new routes.
 
 After changing plant shapes, rebuild their library before baking the sun atlas. Changes to terrain, placement, or sun direction also require a new sun atlas:
 
