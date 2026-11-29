@@ -787,7 +787,7 @@ static void rope_step(Walker *w,const Valley *v,float dt) {
     if(h>.001f){
         const float facing=atan2f(w->foot.x-before.x,before.z-w->foot.z);
         w->heading+=clampf(remainderf(facing-w->heading,6.2831853f),-6*dt,6*dt);
-        w->yaw+=clampf(remainderf(facing-w->yaw,6.2831853f),-2*dt,2*dt);
+        if(!w->camera_dragging)w->yaw+=clampf(remainderf(facing-w->yaw,6.2831853f),-2*dt,2*dt);
     }
     w->walked+=h;w->pace=.62f;w->step_phase=fmodf(w->step_phase+dt*4.1f,6.2831853f);
     tile(w);
@@ -936,19 +936,21 @@ void walker_step(Walker *w,const Valley *v,float front,float side,float dt) {
         dx=next.x-w->foot.x;dz=next.z-w->foot.z;
         float length=hypotf(dx,dz);
         if(length>.001f){dx/=length;dz/=length;}
-        float aim=atan2f(look.x-w->foot.x,w->foot.z-look.z);
-        if(!w->branch&&!w->guide_direction&&end>TRAIL_2900_METRE&&end-w->mark<21.f){
-            // At the end of guided walking, look toward the basin rather
-            // than carrying the last uphill trail tangent into the ending.
-            const float lake=atan2f(DAYEHAI_CENTER_X-w->foot.x,w->foot.z-DAYEHAI_CENTER_Z);
-            const float blend=clampf((w->mark-end+21.f)/17.f,0.f,1.f);
-            aim+=remainderf(lake-aim,6.2831853f)*blend;
-            const float distance=hypotf(DAYEHAI_CENTER_X-w->foot.x,DAYEHAI_CENTER_Z-w->foot.z);
-            const float pitch=clampf(atan2f(DAYEHAI_WATER_Y-w->foot.y-1.6f,distance),-.28f,.06f);
-            w->pitch+=clampf((pitch-w->pitch)*blend,-dt*.55f,dt*.55f);
+        if(!w->camera_dragging){
+            float aim=atan2f(look.x-w->foot.x,w->foot.z-look.z);
+            if(!w->branch&&!w->guide_direction&&end>TRAIL_2900_METRE&&end-w->mark<21.f){
+                // At the end of guided walking, look toward the basin rather
+                // than carrying the last uphill trail tangent into the ending.
+                const float lake=atan2f(DAYEHAI_CENTER_X-w->foot.x,w->foot.z-DAYEHAI_CENTER_Z);
+                const float blend=clampf((w->mark-end+21.f)/17.f,0.f,1.f);
+                aim+=remainderf(lake-aim,6.2831853f)*blend;
+                const float distance=hypotf(DAYEHAI_CENTER_X-w->foot.x,DAYEHAI_CENTER_Z-w->foot.z);
+                const float pitch=clampf(atan2f(DAYEHAI_WATER_Y-w->foot.y-1.6f,distance),-.28f,.06f);
+                w->pitch+=clampf((pitch-w->pitch)*blend,-dt*.55f,dt*.55f);
+            }
+            float delta=remainderf(aim-w->yaw,6.2831853f);
+            w->yaw+=clampf(delta,-dt*1.4f,dt*1.4f);
         }
-        float delta=remainderf(aim-w->yaw,6.2831853f);
-        w->yaw+=clampf(delta,-dt*1.4f,dt*1.4f);
     }
     w->wet=w->branch==1&&near_north_ford(v,w->foot.x,w->foot.z);
     const float speed=TRAIL_PACE*dt*(w->wet?.52f:1.f)/fmaxf(1,hypotf(dx,dz));

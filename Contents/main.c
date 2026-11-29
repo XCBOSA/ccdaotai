@@ -32,6 +32,14 @@ static int landmark_face;
 static float landmark_x,landmark_z,landmark_aim,landmark_down;
 static float map_scale,map_cx,map_cz,map_selected_x,map_selected_z;
 static float map_zoom=1.f;
+static int map_dragging,map_pinching,map_drag_suppressed;
+static float pan_origin_x,pan_origin_z,pan_scale;
+static float pinch_zoom,pinch_scale,pinch_x,pinch_z,pinch_u,pinch_v;
+static float art_cx,art_cz,art_scale;
+enum { MAP_PREVIEW_NONE, MAP_PREVIEW_VIEW, MAP_PREVIEW_CANVAS };
+static int map_transform_active;
+static unsigned pan_previews,pinch_previews;
+static Uint64 map_preview_at;
 static float map_min_x,map_max_x,map_min_z,map_max_z;
 static int map_center_set;
 static int map_w,map_h;
@@ -202,6 +210,18 @@ static void toggle_debug(AutoTree root,AutoTree sender);
 static void open_debug_map(AutoTree root,AutoTree sender);
 static void open_map(AutoTree root,AutoTree sender);
 static void rebuild_bigmap(AutoTree root);
+static void refresh_map_art(AutoTree root,int preview);
+static void refresh_map_preview(AutoTree root,int use_transform);
+static void reset_map_gestures(void) {
+    map_dragging=map_pinching=map_drag_suppressed=0;
+    map_preview_at=0;
+}
+static void update_game_timer(AutoTree root) {
+    const int paused=debug_open||bigmap;
+    ccd_ui_id(root,"aotai-frame-timer").enabled=!paused;
+    // Do not replay elapsed simulation time when the user closes a map.
+    last_ns=SDL_GetTicksNS();accumulator=0;window_meter=(Meter){0};
+}
 static void face_hiker(AutoTree root,AutoTree sender) {
     (void)sender;
     if(!debug_open)return;
@@ -234,11 +254,7 @@ static AutoTree debug_panel(void) {
     tree_array_append(tabs,@{type:"vstack",spacing:5,sub:rows});
     return @{type:"zstack",width:w,height:192,cornerRadius:13,colorbg:"#152920",sub:tabs};
 }
-static void toggle_debug(AutoTree root,AutoTree sender) {
-    (void)sender;
-    if(state!=1||!opened_after||bigmap)return;
-    debug_open=!debug_open;look_active=0;forward=strafe=accumulator=0;
-    adjust_thumb(root,0,0);
+static void update_debug_overlay(AutoTree root) {
     AutoTree overlay=ccd_ui_id(root,"aotai-debug-overlay"),items=tree_newarr();
     if(debug_open) {
         tree_array_append(items,@{type:"modifiedContent",id:"aotai-debug-scrim",width:width,
@@ -246,6 +262,14 @@ static void toggle_debug(AutoTree root,AutoTree sender) {
         tree_array_append(items,debug_panel());
     }
     overlay.sub=items;overlay.width=debug_open?width:0;overlay.height=debug_open?height:0;
+}
+static void toggle_debug(AutoTree root,AutoTree sender) {
+    (void)sender;
+    if(state!=1||!opened_after||bigmap)return;
+    debug_open=!debug_open;look_active=0;forward=strafe=accumulator=0;
+    adjust_thumb(root,0,0);
+    update_debug_overlay(root);
+    update_game_timer(root);
     printf("LONGWANG debug open=%d at %.1fm\n",debug_open,walker.mark);fflush(stdout);
 }
 static void add_line(AutoTree bits,float x,float y,float x2,float y2,const char *color,float size) {
@@ -286,17 +310,23 @@ static void marker(AutoTree path,float x,float y,float r,const char *fill) {
 static void close_map(AutoTree root,AutoTree sender) {
     (void)sender;
     bigmap=map_pick_valid=map_catalog=0;
+    reset_map_gestures();
     map_x=INFINITY;
     rebuild_bigmap(root);
+    update_game_timer(root);
 }
 static int in_map(float x,float y,float inset) {
     return x>=inset&&x<=map_w-inset&&y>=inset&&y<=map_h-inset;
 }
-static void draw_span(AutoTree canvas_bits,MapLeg leg,const char *color,float width_px){
+static void draw_span(AutoTree canvas_bits,MapLeg leg,const char *color,float width_px,int preview){
     if(leg.trail>=map_trail_count)return;
     const MapTrail trail=map_trails[leg.trail];
     const float first=fminf(leg.from,leg.to),last=fmaxf(leg.from,leg.to);
-    const float distance=fmaxf(1.8f,2.8f/map_scale);
+    if(!isfinite(map_scale)||map_scale<=0.f)return;
+    // At the overview scale there is no visible gain from sending dense
+    // route vertices twice (exploration corridor and trail stroke).
+    const float overview_step=map_zoom<=2.f?(last-first)/128.f:preview?(last-first)/1024.f:0.f;
+    const float distance=fmaxf(overview_step,fmaxf(1.8f,2.8f/map_scale));
     if(last-first<.03f)return;
     AutoTree path=tree_newarr();
     Waypoint a=map_trail_at(trail,first);
@@ -400,13 +430,44 @@ static void zoom_map(AutoTree root,float factor){
         map_cx=bigmap==1&&nav_pinned?nav_x:walker.foot.x;
         map_cz=bigmap==1&&nav_pinned?nav_z:walker.foot.z;
     }
-    map_zoom=zoom;rebuild_bigmap(root);
+    map_zoom=zoom;refresh_map_art(root,0);
 }
 static void zoom_in(AutoTree root,AutoTree sender){(void)sender;zoom_map(root,2.f);}
 static void zoom_out(AutoTree root,AutoTree sender){(void)sender;zoom_map(root,.5f);}
 static void map_pinch(AutoTree root,AutoTree sender){
+    const char *phase=(const char *)sender.phase;
+    if(!bigmap||map_catalog||map_scale<=0.f||!phase)return;
+    const int ended=!strcmp(phase,"ended");
+    if(!ended&&strcmp(phase,"changed"))return;
     const double scale=(double)sender.scale;
-    if(isfinite(scale)&&fabs(scale-1.)>.02)zoom_map(root,(float)scale);
+    if(!isfinite(scale)||!(scale>0.))return;
+    if(!map_pinching) {
+        const int anchor=(int)sender.hasAnchor;
+        const float x=anchor?clampf((float)(double)sender.anchorX,0.f,1.f):.5f;
+        const float y=anchor?clampf((float)(double)sender.anchorY,0.f,1.f):.5f;
+        pinch_u=(x-.5f)*map_w;pinch_v=(y-.5f)*map_h;
+        pinch_scale=map_scale;pinch_zoom=map_zoom;
+        pinch_x=map_cx+pinch_u/map_scale;pinch_z=map_cz-pinch_v/map_scale;
+        map_pinching=1;map_dragging=0;pinch_previews=0;map_preview_at=0;
+    }
+    map_zoom=clampf(pinch_zoom*(float)scale,1.f,160.f);
+    const float projected=pinch_scale*map_zoom/pinch_zoom;
+    map_cx=pinch_x-pinch_u/projected;map_cz=pinch_z+pinch_v/projected;
+    map_center_set=1;
+    if(ended){
+        // The live layer is intentionally reused during the gesture. Publish a
+        // fresh finished map on lift so older hosts also invalidate the canvas
+        // and new hosts re-render labels and the scale bar at their true size.
+        rebuild_bigmap(root);
+        printf("AOTAI map pinch previews=%u zoom=%.2f\n",pinch_previews,map_zoom);fflush(stdout);
+        return;
+    }
+    const Uint64 now=SDL_GetTicksNS();
+    if(!map_preview_at||now-map_preview_at>=24000000u) {
+        refresh_map_preview(root,(int)sender.supportsCanvasPreview);
+        map_preview_at=now;
+        ++pinch_previews;
+    }
 }
 static void zoom_all(AutoTree root,AutoTree sender){(void)sender;map_zoom=1.f;map_center_set=0;rebuild_bigmap(root);}
 static void zoom_here(AutoTree root,AutoTree sender){
@@ -428,14 +489,37 @@ static void select_point(AutoTree root,float x,float z) {
 }
 static void select_map(AutoTree root,AutoTree sender) {
     const char *phase=(const char *)sender.phase;
-    if(!bigmap||map_catalog||!phase||strcmp(phase,"ended"))return;
+    if(!bigmap||map_catalog||!phase)return;
+    const int ended=!strcmp(phase,"ended");
+    if(!ended&&strcmp(phase,"changed"))return;
+    if(map_pinching||map_drag_suppressed){
+        map_drag_suppressed=!ended;
+        return;
+    }
     const double x=(double)sender.x,y=(double)sender.y;
     const double dx=(double)sender.dx,dy=(double)sender.dy;
     if(!isfinite(x)||!isfinite(y)||!isfinite(dx)||!isfinite(dy)||map_scale<=0)return;
-    if(hypot(dx,dy)>9.){
-        if(map_zoom>1.f){map_cx-=dx/map_scale;map_cz+=dy/map_scale;rebuild_bigmap(root);}
+    if(map_dragging||hypot(dx,dy)>6.){
+        if(!map_dragging){
+            map_dragging=1;pan_origin_x=map_cx;pan_origin_z=map_cz;pan_scale=map_scale;
+            pan_previews=0;map_preview_at=0;
+        }
+        map_cx=pan_origin_x-dx/pan_scale;map_cz=pan_origin_z+dy/pan_scale;
+        map_center_set=1;
+        const Uint64 now=SDL_GetTicksNS();
+        if(ended||!map_preview_at||now-map_preview_at>=24000000u){
+            if(ended)refresh_map_art(root,0);
+            else refresh_map_preview(root,(int)sender.supportsCanvasPreview);
+            map_preview_at=now;
+            if(!ended)++pan_previews;
+        }
+        if(ended){
+            map_dragging=0;map_preview_at=0;
+            printf("AOTAI map pan previews=%u center=%.1f,%.1f\n",pan_previews,map_cx,map_cz);fflush(stdout);
+        }
         return;
     }
+    if(!ended)return;
     if(!in_map((float)x,(float)y,0))return;
     const float world_x=map_cx+(float)(x-map_w*.5)/map_scale,world_z=map_cz-(float)(y-map_h*.5)/map_scale;
     if(bigmap==2){select_point(root,world_x,world_z);return;}
@@ -684,20 +768,8 @@ static AutoTree build_catalog(void) {
     return @{type:"vstack",width:width>375?318:258,height:compact?193:239,spacing:5,
         cornerRadius:12,colorbg:"#172820",sub:stack};
 }
-static void rebuild_bigmap(AutoTree root) {
-    AutoTree overlay=ccd_ui_id(root,"aotai-world-overlay"),items=tree_newarr();
-    overlay.width=bigmap?width:0;overlay.height=bigmap?height:0;
-    if(!bigmap){overlay.sub=items;return;}
-    if(map_catalog){tree_array_append(items,build_catalog());overlay.sub=items;return;}
-    map_w=(int)fminf(width-26,900);
-    map_h=(int)fminf(height-(bigmap==2?222:146),fmaxf(155.f,map_w*.54f));
-    if(map_w<90||map_h<45) {
-        tree_array_append(items,control("aotai-close-map-short","关闭地图",94,34,"#365849",&close_map));
-        overlay.sub=items;return;
-    }
-    const Height *f=&valley.far;
-    if(!map_trail_count)return;
-    if(!map_center_set||map_zoom==1.f){
+static void update_map_projection(void) {
+    if(!map_center_set){
         map_cx=(map_min_x+map_max_x)*.5f;map_cz=(map_min_z+map_max_z)*.5f;
         map_center_set=1;
     }
@@ -705,37 +777,44 @@ static void rebuild_bigmap(AutoTree root) {
     map_cz=clampf(map_cz,map_min_z-TRAIL_RADIUS,map_max_z+TRAIL_RADIUS);
     map_scale=map_zoom*fminf((map_w-22)/(map_max_x-map_min_x+2*TRAIL_RADIUS),
                              (map_h-26)/(map_max_z-map_min_z+2*TRAIL_RADIUS));
+}
+static AutoTree build_map_art(int preview) {
+    const Height *f=&valley.far;
+    update_map_projection();
     AutoTree bits=tree_newarr(),contour=tree_newarr();
     tree_array_append(bits,@{type:"drawRect",x:0,y:0,width:map_w,height:map_h,radius:7,fill:"#1F342E"});
     if(map_zoom<=4.f)for(unsigned i=0;i<map_trail_count;i++){
         const MapTrail t=map_trails[i];
-        draw_span(bits,(MapLeg){i,0,t.points[t.count-1].metre},"#415A46",2*TRAIL_RADIUS*map_scale);
+        draw_span(bits,(MapLeg){i,0,t.points[t.count-1].metre},"#415A46",2*TRAIL_RADIUS*map_scale,preview);
     }
     // Contours are calculated from the same elevation grid as the walking and camera, not a route thumbnail.
     // Bound CCDUI transport work, including on dense relief at full extent.
-    enum { NX=27,NY=23,CONTOUR_LIMIT=680 };
-    float elevation[NY+1][NX+1];
+    const int overview=map_zoom<=2.f||preview;
+    enum { MAX_NX=27,MAX_NY=23 };
+    const int nx=overview?18:MAX_NX,ny=overview?15:MAX_NY;
+    const unsigned contour_limit=overview?160:300;
+    float elevation[MAX_NY+1][MAX_NX+1];
     unsigned segments=0;
-    for(int j=0;j<=NY;j++)for(int i=0;i<=NX;i++){
-        const float x=map_cx+(map_w*(i/(float)NX-.5f))/map_scale;
-        const float z=map_cz-(map_h*(j/(float)NY-.5f))/map_scale;
+    for(int j=0;j<=ny;j++)for(int i=0;i<=nx;i++){
+        const float x=map_cx+(map_w*(i/(float)nx-.5f))/map_scale;
+        const float z=map_cz-(map_h*(j/(float)ny-.5f))/map_scale;
         elevation[j][i]=x>=f->x&&z>=f->z&&x<=f->x+(f->w-1)*f->step&&z<=f->z+(f->h-1)*f->step
-            ?valley_height(&valley,x,z)+f->base:NAN;
+            ?(overview?valley_far_height(&valley,x,z):valley_height(&valley,x,z))+f->base:NAN;
     }
     int interval=map_zoom>=16.f?50:map_zoom>=4.f?100:250;
     for(;interval<900;interval+=50){
         int crossings=0;
-        for(int j=0;j<NY;j++)for(int i=0;i<NX;i++){
+        for(int j=0;j<ny;j++)for(int i=0;i<nx;i++){
             const float a=elevation[j][i],b=elevation[j][i+1],c=elevation[j+1][i],d=elevation[j+1][i+1];
             if(!isfinite(a)||!isfinite(b)||!isfinite(c)||!isfinite(d))continue;
             const float lo=fminf(fminf(a,b),fminf(c,d)),hi=fmaxf(fmaxf(a,b),fmaxf(c,d));
             crossings+=(int)(floorf(hi/interval)-floorf(lo/interval));
         }
-        if(crossings<CONTOUR_LIMIT*.89f)break;
+        if(crossings<contour_limit*.89f)break;
     }
-    for(int j=0;j<NY&&segments<CONTOUR_LIMIT;j++)for(int i=0;i<NX&&segments<CONTOUR_LIMIT;i++){
-        const float px=map_w*(i/(float)NX),py=map_h*(j/(float)NY);
-        const float dx=map_w/(float)NX,dy=map_h/(float)NY;
+    for(int j=0;j<ny&&segments<contour_limit;j++)for(int i=0;i<nx&&segments<contour_limit;i++){
+        const float px=map_w*(i/(float)nx),py=map_h*(j/(float)ny);
+        const float dx=map_w/(float)nx,dy=map_h/(float)ny;
         const float ex[4]={px,px+dx,px+dx,px},ey[4]={py,py,py+dy,py+dy};
         const float v[4]={elevation[j][i],elevation[j][i+1],elevation[j+1][i+1],elevation[j+1][i]};
         if(!isfinite(v[0])||!isfinite(v[1])||!isfinite(v[2])||!isfinite(v[3]))continue;
@@ -748,7 +827,7 @@ static void rebuild_bigmap(AutoTree root) {
                 const float a=(y-v[k])/(v[b]-v[k]);
                 xs[n]=ex[k]+a*(ex[b]-ex[k]);ys[n++]=ey[k]+a*(ey[b]-ey[k]);
             }
-            for(unsigned k=0;k+1<n&&segments<CONTOUR_LIMIT;k+=2){
+            for(unsigned k=0;k+1<n&&segments<contour_limit;k+=2){
                 path_command(contour,"move",xs[k],ys[k]);path_command(contour,"lineTo",xs[k+1],ys[k+1]);segments++;
             }
         }
@@ -757,10 +836,10 @@ static void rebuild_bigmap(AutoTree root) {
     static const char *colors[MAP_TRAIL_LIMIT]={"#F5CF80","#9ED8F7","#B7DD97"};
     for(unsigned i=0;i<map_trail_count;i++){
         const MapTrail trail=map_trails[i];
-        draw_span(bits,(MapLeg){i,trail.points[0].metre,trail.points[trail.count-1].metre},colors[i],2.4f);
+        draw_span(bits,(MapLeg){i,trail.points[0].metre,trail.points[trail.count-1].metre},colors[i],2.4f,preview);
     }
     if(bigmap==1&&nav_valid){
-        for(unsigned i=0;i<navigation.count;i++)draw_span(bits,navigation.legs[i],"#53E0EF",4.f);
+        for(unsigned i=0;i<navigation.count;i++)draw_span(bits,navigation.legs[i],"#53E0EF",4.f,preview);
         if(nav_connector)map_connector(bits,walker.foot,navigation.start.point,"#53E0EF");
         if(nav_exact)map_connector(bits,navigation.end.point,vec(nav_x,0,nav_z),"#53E0EF");
     }
@@ -825,6 +904,66 @@ static void rebuild_bigmap(AutoTree root) {
     const float scale=metres*map_scale;
     add_line(bits,10,map_h-12,10+scale,map_h-12,"#D4E1D8",1.8);
     tree_array_append(bits,@{type:"drawText",x:10,y:map_h-28,text:scale_text,fontSize:10,color:"#D4E1D8"});
+    return bits;
+}
+static void capture_map_projection(void) {
+    art_cx=map_cx;art_cz=map_cz;art_scale=map_scale;
+}
+static void apply_map_transform(AutoTree root,int mode,float scale,float dx,float dy) {
+    if(mode==MAP_PREVIEW_VIEW){
+        AutoTree layer=ccd_ui_id(root,"aotai-map-content");
+        layer.scale=(double)scale;
+        layer.x=(double)dx;
+        layer.y=(double)dy;
+        return;
+    }
+    char canvases[][sizeof "aotai-world-map"]={"aotai-world-map","aotai-world-pin"};
+    for(unsigned i=0;i<2;i++){
+        AutoTree layer=ccd_ui_id(root,canvases[i]);
+        layer.previewScale=(double)scale;
+        layer.previewOffsetX=(double)dx;
+        layer.previewOffsetY=(double)dy;
+    }
+}
+static void refresh_map_art(AutoTree root,int preview) {
+    // Leave the gesture-bearing board in place so a SwiftUI redraw doesn't
+    // replace the recognizer half way through this touch.
+    if(!bigmap||map_catalog||!map_trail_count||map_w<90||map_h<45)return;
+    ccd_ui_id(root,"aotai-world-map").sub=build_map_art(preview);
+    if(map_transform_active)apply_map_transform(root,map_transform_active,1.f,0.f,0.f);
+    map_transform_active=MAP_PREVIEW_NONE;
+    capture_map_projection();
+    if(map_pick_valid)draw_map_pin(root);
+}
+static void refresh_map_preview(AutoTree root,int use_transform) {
+    if(!(art_scale>0.f)){
+        refresh_map_art(root,1);
+        return;
+    }
+    // Hosts without the canvas transform already support the standard view
+    // transform. Neither path regenerates route or terrain nodes during drag.
+    const int mode=use_transform?MAP_PREVIEW_CANVAS:MAP_PREVIEW_VIEW;
+    update_map_projection();
+    apply_map_transform(root,mode,map_scale/art_scale,(art_cx-map_cx)*map_scale,(map_cz-art_cz)*map_scale);
+    map_transform_active=mode;
+}
+static void rebuild_bigmap(AutoTree root) {
+    reset_map_gestures();
+    map_transform_active=MAP_PREVIEW_NONE;
+    AutoTree overlay=ccd_ui_id(root,"aotai-world-overlay"),items=tree_newarr();
+    overlay.width=bigmap?width:0;overlay.height=bigmap?height:0;
+    if(!bigmap){overlay.sub=items;return;}
+    if(map_catalog){tree_array_append(items,build_catalog());overlay.sub=items;return;}
+    map_w=(int)fminf(width-26,900);
+    const int zoom_height=height>=480?38:29;
+    const int chrome=(bigmap==2?174:100+((nav_pinned&&map_w<300)?27:0))+(zoom_height-29);
+    map_h=(int)fminf(height-chrome-10,fmaxf(155.f,map_w*.54f));
+    if(map_w<90||map_h<45||!map_trail_count) {
+        tree_array_append(items,control("aotai-close-map-short","关闭地图",94,34,"#365849",&close_map));
+        overlay.sub=items;return;
+    }
+    AutoTree bits=build_map_art(0);
+    capture_map_projection();
     AutoTree stack=tree_newarr(),header=tree_newarr(),planes=tree_newarr(),footer=tree_newarr();
     tree_array_append(header,label("",bigmap==2?"地形地图 · Debug":"地形地图",17,"#E6F2E8"));
     if(map_w>=275){
@@ -834,7 +973,7 @@ static void rebuild_bigmap(AutoTree root) {
     tree_array_append(header,control("aotai-close-map","关闭地图",78,33,"#365849",&close_map));
     tree_array_append(stack,@{type:"hstack",spacing:12,sub:header});
     AutoTree zoom_controls=tree_newarr();
-    const int zoom_height=height>=480?38:29,zoom_width=map_w>=230?50:(map_w-15)/4;
+    const int zoom_width=map_w>=230?50:(map_w-15)/4;
     tree_array_append(zoom_controls,control("aotai-zoom-in","放大",zoom_width,zoom_height,"#365849",&zoom_in));
     tree_array_append(zoom_controls,control("aotai-zoom-out","缩小",zoom_width,zoom_height,"#365849",&zoom_out));
     tree_array_append(zoom_controls,control("aotai-zoom-all","全线",zoom_width,zoom_height,"#365849",&zoom_all));
@@ -842,13 +981,19 @@ static void rebuild_bigmap(AutoTree root) {
     if(bigmap==1&&nav_pinned&&map_w>=300)
         tree_array_append(zoom_controls,control("aotai-clear-nav","清除标点",70,zoom_height,"#715244",&clear_navigation));
     tree_array_append(stack,@{type:"hstack",spacing:5,sub:zoom_controls});
-    tree_array_append(planes,canvas("aotai-world-map",bits,map_w,map_h));
+    AutoTree art=canvas("aotai-world-map",bits,map_w,map_h);
+    art.colorbg="#1F342E";
+    art.accessibilityLabel="区域地图画布";
+    tree_array_append(planes,art);
     tree_array_append(planes,canvas("aotai-world-pin",tree_newarr(),map_w,map_h));
-    AutoTree board=@{type:"zstack",width:map_w,height:map_h,sub:planes};
+    AutoTree layers=tree_newarr(),viewport=tree_newarr();
+    tree_array_append(layers,@{type:"zstack",width:map_w,height:map_h,sub:planes});
+    tree_array_append(viewport,@{type:"modifiedContent",id:"aotai-map-content",sub:layers});
+    AutoTree board=@{type:"safeArea",width:map_w,height:map_h,colorbg:"#1F342E",sub:viewport};
     board.accessibilityLabel="区域地图画布";
     AutoTree gestures=tree_newarr();
-    tree_array_append(gestures,@{type:"dragGesture",minimumDistance:0,continuous:0,action:&select_map});
-    tree_array_append(gestures,@{type:"magnificationGesture",action:&map_pinch});
+    tree_array_append(gestures,@{type:"dragGesture",minimumDistance:0,continuous:1,viewportPreview:1,action:&select_map});
+    tree_array_append(gestures,@{type:"magnificationGesture",continuous:1,viewportPreview:1,action:&map_pinch});
     board.gestures=gestures;
     tree_array_append(stack,board);
     tree_array_append(stack,label("aotai-map-tip",bigmap==2?(map_pick_valid?"已选中落点 · 点击瞬移确认":"选择地图落点，再确认瞬移"):
@@ -870,8 +1015,7 @@ static void rebuild_bigmap(AutoTree root) {
         tree_array_append(footer,control("aotai-map-teleport","确认瞬移",70,30,"#865640",&teleport_map));
         tree_array_append(stack,@{type:"hstack",spacing:4,sub:footer});
     }
-    tree_array_append(items,@{type:"vstack",width:map_w+16,height:map_h+(zoom_height-29)+
-        (bigmap==2?174:100+((nav_pinned&&map_w<300)?27:0)),spacing:5,
+    tree_array_append(items,@{type:"vstack",width:map_w+16,height:map_h+chrome,spacing:5,
         cornerRadius:12,colorbg:"#172820",sub:stack});
     overlay.sub=items;
     if(map_pick_valid)draw_map_pin(root);
@@ -880,13 +1024,16 @@ static void open_map(AutoTree root,AutoTree sender) {
     (void)sender;
     if(state!=1||!opened_after||debug_open||bigmap)return;
     forward=strafe=accumulator=0;look_active=0;bigmap=1;map_pick_valid=0;
+    update_game_timer(root);
     refresh_navigation();
     adjust_thumb(root,0,0);rebuild_bigmap(root);
 }
 static void open_debug_map(AutoTree root,AutoTree sender) {
     if(state!=1||!debug_open||bigmap)return;
-    toggle_debug(root,sender);
+    (void)sender;
+    debug_open=0;update_debug_overlay(root);
     bigmap=2;map_pick_valid=landmark_face=map_catalog=0;
+    update_game_timer(root);
     map_zoom=1;map_center_set=0;
     rebuild_bigmap(root);
 }
@@ -1037,7 +1184,7 @@ static AutoTree root_nodes(void) {
     AutoTree slots=tree_newarr();
     tree_array_append(slots,@{type:"geometryReader",sub:parts,action:&layout});
     AutoTree base=tree_newarr();tree_array_append(base,@{type:"safeArea",sub:slots});
-    tree_array_append(base,@{type:"timer",interval:1.0/60.0,repeats:1,action:&tick});
+    tree_array_append(base,@{type:"timer",id:"aotai-frame-timer",enabled:1,interval:1.0/60.0,repeats:1,action:&tick});
     return component(base);
 }
 static unsigned ms_bin(Uint64 ns) {
@@ -1206,12 +1353,10 @@ static void tick(AutoTree root,AutoTree sender) {
     Uint64 begun=SDL_GetTicksNS(),dt=begun-last_ns;last_ns=begun;
     if(dt>400000000u){forward=strafe=0;adjust_thumb(root,0,0);}
     accumulator=(debug_open||bigmap)?0.f:fminf(.11f,accumulator+(float)((double)dt/1e9));
+    walker.camera_dragging=look_active;
     for(int i=0;i<7 && accumulator>=1.f/60.f;i++) {
-        const int assist=walker.assisted;
-        if(look_active)walker.assisted=0;
         prepare_guided_walking(root);
         walker_tick(&walker,&valley,forward,strafe);
-        if(look_active && !walker.finished)walker.assisted=assist;
         accumulator-=1.f/60.f;
     }
     if(!reported_fire&&walker.progress>=TRAIL_FIRE_METRE) {

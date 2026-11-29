@@ -87,7 +87,7 @@ typedef struct {
     Vec foot,detour;
     float yaw,pitch,mark,progress,walked,pace,step_phase,heading,branch_mark,guide_limit,rope_position;
     unsigned tile_transitions,visit_count,speed,third_person,detour_retry;
-    int tile_x,tile_z,finished,assisted,detouring,guide_direction,rope_direction,wet;
+    int tile_x,tile_z,finished,assisted,detouring,guide_direction,rope_direction,wet,camera_dragging;
     unsigned branch,rope,rope_cooldown;
 } Walker;
 

@@ -32,6 +32,10 @@ The upper-left HUD shows the ground elevation in metres below the distance reado
 - Terrain and path are derived from the original hiking web game; the creek width, vegetation, and local terrain details are artistic reconstruction. This game is not a navigation aid.
 - Data attribution, source resolution, and license terms are in [Contents/Assets/CREDITS.md](Contents/Assets/CREDITS.md). The OSM-derived path is distributed separately from the game code.
 
+The trail keeps advancing when you drag the camera during assisted walking.
+The map pans during a drag; new CCD hosts also update zoom during a pinch.
+On older CCD hosts, the same project pans live and applies the pinch zoom on release.
+
 ## Developer checks
 
 ```sh

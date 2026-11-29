@@ -3,6 +3,8 @@ import UIKit
 
 final class CCDAotaiAcceptance: XCTestCase {
     func testMapNavigation() throws {try exerciseTrail(onlyVegetation:false,mapNavigation:true)}
+    func testDebugMapStartup() throws {try exerciseTrail(onlyVegetation:false,debugMapStartup:true)}
+    func testDebugMapOnLegacyHost() throws {try exerciseTrail(onlyVegetation:false,debugMapStartup:true,legacyMapHost:true)}
     func testBranchScenery() throws {try exerciseTrail(onlyVegetation:false,branchScenery:true)}
     func testBranchCadence() throws {try exerciseTrail(onlyVegetation:false,branchCadence:true)}
     func testBranchVisualReview() throws {
@@ -72,7 +74,8 @@ final class CCDAotaiAcceptance: XCTestCase {
                                autosave:Bool=false,stations:[String]=[],stationSettle:TimeInterval=9,
                                walkArchivedLedges:Bool=false,checkWalkingAltitude:Bool=false,
                                warmWalking:Bool=false,mapNavigation:Bool=false,branchScenery:Bool=false,
-                               visualReview:Bool=false,waterAndCave:Bool=false,branchCadence:Bool=false) throws {
+                               visualReview:Bool=false,waterAndCave:Bool=false,branchCadence:Bool=false,
+                               debugMapStartup:Bool=false,legacyMapHost:Bool=false) throws {
         continueAfterFailure = false
         guard #available(iOS 16.4, *) else { throw XCTSkip("File open needs iOS 16.4") }
         let fm = FileManager.default
@@ -120,8 +123,14 @@ final class CCDAotaiAcceptance: XCTestCase {
             return surface.exists || app.staticTexts["无法启动 SDL3 / Metal 画面"].exists ||
                 (term.exists && ((term.value as? String)?.contains("Process terminated.") ?? false))
         }, object: nil)
-        _ = XCTWaiter.wait(for: [complete], timeout: 80)
-        if !surface.exists {
+        let started: Bool
+        if debugMapStartup {
+            started = surface.waitForExistence(timeout: 120)
+        } else {
+            _ = XCTWaiter.wait(for: [complete], timeout: 80)
+            started = surface.exists
+        }
+        if !started {
             shot("00-failed-start")
             XCTFail("No embedded SDL output: " + terminal());return
         }
@@ -137,6 +146,66 @@ final class CCDAotaiAcceptance: XCTestCase {
         }
         XCTAssertTrue(containing("海拔 18").exists || containing("海拔 19").exists)
         shot("01-trailhead")
+        if debugMapStartup {
+            for index in 1...2 {
+                debug("Debug")
+                debug("地图瞬移")
+                let close = app.buttons["关闭地图"].firstMatch
+                guard close.waitForExistence(timeout: 12) else {
+                    shot("debug-map-unresponsive-\(index)")
+                    XCTFail("Debug map did not mount after the opening tap"); return
+                }
+                XCTAssertTrue(app.buttons["确认瞬移"].firstMatch.exists)
+                shot("debug-map-open-\(index)")
+                if index == 1 {
+                    let accessibleBoard = any("区域地图画布")
+                    let board = accessibleBoard.exists ? accessibleBoard : surface
+                    let drag = board.coordinate(withNormalizedOffset: CGVector(dx:0.51,dy:0.53))
+                    drag.press(forDuration:0.07,thenDragTo:drag.withOffset(CGVector(dx:104,dy:20)),
+                               withVelocity:.slow,thenHoldForDuration:0.3)
+                    shot("debug-map-after-drag")
+                    board.pinch(withScale:1.55,velocity:0.65)
+                    shot("debug-map-after-pinch")
+                    // The transform is immediate on new hosts; also capture the
+                    // detailed final redraw (the only zoom update on legacy hosts).
+                    RunLoop.current.run(until:Date().addingTimeInterval(2))
+                    shot("debug-map-pinch-settled")
+                }
+                for title in ["放大","缩小","关闭地图"] {
+                    let button=app.buttons[title].firstMatch
+                    XCTAssertTrue(button.waitForExistence(timeout:8))
+                    button.coordinate(withNormalizedOffset:CGVector(dx:0.5,dy:0.5)).tap()
+                    RunLoop.current.run(until:Date().addingTimeInterval(0.75))
+                }
+                XCTAssertTrue(app.buttons["沿路前行"].firstMatch.waitForExistence(timeout: 8))
+                shot("debug-map-closed-\(index)")
+            }
+            debug("Debug")
+            debug("20×")
+            debug("返回游戏")
+            let report = containing(" / 51.46 km")
+            XCTAssertTrue(report.waitForExistence(timeout: 5))
+            let before = report.label
+            debug("沿路前行")
+            let look = surface.coordinate(withNormalizedOffset: CGVector(dx:0.73,dy:0.47))
+            look.press(forDuration:0.05,thenDragTo:look.withOffset(CGVector(dx:-85,dy:8)),
+                       withVelocity:.slow,thenHoldForDuration:2.2)
+            shot("auto-walk-after-look")
+            XCTAssertNotEqual(report.label,before)
+            XCTAssertTrue(app.buttons["暂停前行"].firstMatch.exists)
+            RunLoop.current.run(until:Date().addingTimeInterval(5))
+            shot("trail-mixed-vegetation")
+            debug("暂停前行")
+            let log=terminal()
+            XCTAssertTrue(log.contains("input touch-look"))
+            let updates="[2-9][0-9]*|[1-9][0-9]+"
+            XCTAssertNotNil(log.range(of:"map pan previews=(\(updates)) center=",options:.regularExpression))
+            if legacyMapHost { XCTAssertTrue(log.contains("map pinch previews=0")) }
+            else {
+                XCTAssertNotNil(log.range(of:"map pinch previews=(\(updates)) zoom=",options:.regularExpression))
+            }
+            return
+        }
         if branchCadence {
             let courses=[("白云峡 · 涉水","白云峡"),("海塘河 · 观瀑处","核桃坪")]
             for (index,course) in courses.enumerated() {
